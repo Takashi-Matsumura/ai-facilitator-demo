@@ -13,6 +13,11 @@ type Label = {
   latencyMs: number;
 };
 
+type Models = { asr: string; embedding: string | null; llm: string | null };
+
+// "mlx-community/whisper-large-v3-turbo" → "whisper-large-v3-turbo"（完全な名前は title で表示）
+const shortName = (repo: string) => repo.split("/").pop() ?? repo;
+
 type Utterance = {
   id: number;
   text: string;
@@ -24,7 +29,7 @@ type Utterance = {
 type Status = "idle" | "connecting" | "recording" | "stopping" | "error";
 
 type ServerMessage =
-  | { type: "ready"; agenda: string[]; relevance: boolean }
+  | { type: "ready"; agenda: string[]; relevance: boolean; models: Models }
   | { type: "vad"; speaking: boolean }
   | { type: "partial"; id: number; text: string }
   | { type: "final"; id: number; text: string; audioSec: number; latencySec: number }
@@ -67,6 +72,7 @@ export default function LiveTranscriber() {
   const [agendaItems, setAgendaItems] = useState<string[]>([]);
   const [relevance, setRelevance] = useState<boolean | null>(null);
   const [hideNoise, setHideNoise] = useState(false);
+  const [models, setModels] = useState<Models | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<Audio | null>(null);
@@ -101,6 +107,7 @@ export default function LiveTranscriber() {
       case "ready":
         setAgendaItems(m.agenda);
         setRelevance(m.relevance);
+        setModels(m.models);
         setStatus("recording");
         break;
       case "vad":
@@ -230,10 +237,23 @@ export default function LiveTranscriber() {
         </label>
       </div>
 
-      <p className="shrink-0 text-xs text-zinc-500">
-        音声は保存されません（すべてローカルで処理）。
-        {relevance === false && " 議題が未入力のため、議題に関係するかの判定は行っていません。"}
-      </p>
+      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-500">
+        <span>
+          音声は保存されません（すべてローカルで処理）。
+          {relevance === false && " 議題が未入力のため、議題に関係するかの判定は行っていません。"}
+        </span>
+        <span className="ml-auto flex flex-wrap gap-x-3">
+          {models ? (
+            <>
+              <span title={models.llm ?? undefined}>LLM: {models.llm ? shortName(models.llm) : "なし（判定無効）"}</span>
+              <span title={models.asr}>文字起こし: {shortName(models.asr)}</span>
+              {models.embedding && <span title={models.embedding}>埋め込み: {shortName(models.embedding)}</span>}
+            </>
+          ) : (
+            <span>モデル: 開始後に表示</span>
+          )}
+        </span>
+      </div>
 
       {error && <p className="shrink-0 rounded bg-red-50 p-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
 

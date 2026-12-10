@@ -37,7 +37,7 @@ import torch  # noqa: E402
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect  # noqa: E402
 from silero_vad import VADIterator, load_silero_vad  # noqa: E402
 
-from relevance import Models, RelevanceClassifier  # noqa: E402
+from relevance import EMBED_MODEL, LLM_MODEL, Models, RelevanceClassifier  # noqa: E402
 
 log = logging.getLogger("asr-worker")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -281,7 +281,15 @@ async def ws_endpoint(ws: WebSocket):
                 raise ValueError("最初のメッセージは config である必要があります")
             agenda = parse_agenda(str(cfg.get("agenda") or "")[:MAX_AGENDA_CHARS])
             session = Session(ws, agenda)
-            await session.send({"type": "ready", "agenda": agenda, "relevance": session.classifier is not None})
+            await session.send({
+                "type": "ready", "agenda": agenda, "relevance": session.classifier is not None,
+                # 画面に表示する、このワーカーが使っているモデル（判定が無効なら null）
+                "models": {
+                    "asr": MODEL_REPO,
+                    "embedding": EMBED_MODEL if relevance_models is not None else None,
+                    "llm": LLM_MODEL if relevance_models is not None else None,
+                },
+            })
             log.info("session started (agenda: %d items)", len(agenda))
 
             while True:
