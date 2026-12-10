@@ -31,12 +31,6 @@ export default function LiveTranscriber() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<Audio | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [utterances]);
-
   // 画面を離れたらマイクと接続を必ず閉じる
   useEffect(() => () => teardown(), []);
 
@@ -141,8 +135,8 @@ export default function LiveTranscriber() {
   const running = status === "connecting" || status === "recording" || status === "stopping";
 
   return (
-    <div className="flex flex-1 flex-col gap-4">
-      <label className="flex flex-col gap-1 text-sm">
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
+      <label className="flex shrink-0 flex-col gap-1 text-sm">
         <span className="font-medium">議題（文字起こしのヒントとして使います）</span>
         <textarea
           className="min-h-20 rounded border border-zinc-300 p-2 dark:border-zinc-700 dark:bg-zinc-900"
@@ -154,7 +148,7 @@ export default function LiveTranscriber() {
         />
       </label>
 
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center gap-3">
         {running ? (
           <button
             className="rounded bg-zinc-800 px-4 py-2 text-white disabled:opacity-50 dark:bg-zinc-200 dark:text-black"
@@ -183,11 +177,12 @@ export default function LiveTranscriber() {
         <span className="ml-auto text-xs text-zinc-500">音声は保存されません（ローカルで処理）</span>
       </div>
 
-      {error && <p className="rounded bg-red-50 p-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
+      {error && <p className="shrink-0 rounded bg-red-50 p-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
 
-      <ol className="flex flex-1 flex-col gap-2 overflow-y-auto rounded border border-zinc-200 p-3 dark:border-zinc-800">
+      {/* 新しい発話を上に表示する（降順）。スクロールはこの一覧の中だけで起き、上部の操作部は常に見える */}
+      <ol className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto rounded border border-zinc-200 p-3 dark:border-zinc-800">
         {utterances.length === 0 && <li className="text-sm text-zinc-400">ここに文字起こしが表示されます</li>}
-        {utterances.map((u) => (
+        {utterances.toReversed().map((u) => (
           <li key={u.id} className={u.final ? "" : "text-zinc-400 italic"}>
             {u.text}
             {u.final && u.latencySec !== undefined && (
@@ -195,7 +190,6 @@ export default function LiveTranscriber() {
             )}
           </li>
         ))}
-        <div ref={bottomRef} />
       </ol>
     </div>
   );
