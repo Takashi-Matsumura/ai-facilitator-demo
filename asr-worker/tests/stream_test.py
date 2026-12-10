@@ -33,6 +33,9 @@ LINES = [
 AGENDA = "勉強会のテーマ\n会場と日程\n講師の選定\n資料と案内の準備\n事前アンケート"
 
 
+# --no-agenda のときは議題を送らない（議題関連度の判定なし。まとめの更新だけを確認する）
+
+
 def synth(voice: str, text: str) -> np.ndarray:
     with tempfile.TemporaryDirectory() as tmp:
         aiff, wav = Path(tmp) / "a.aiff", Path(tmp) / "a.wav"
@@ -42,7 +45,7 @@ def synth(voice: str, text: str) -> np.ndarray:
         return sf.read(wav, dtype="float32")[0]
 
 
-async def main(url: str, speed: float):
+async def main(url: str, speed: float, agenda: str):
     gap = np.zeros(int(SR * GAP_SEC), dtype=np.float32)
     parts, ends, t = [gap], [], len(gap)
     for voice, text in LINES:
@@ -54,7 +57,7 @@ async def main(url: str, speed: float):
     audio = np.concatenate(parts)
 
     async with websockets.connect(url, origin="http://localhost:3000") as ws:
-        await ws.send(json.dumps({"type": "config", "agenda": AGENDA}))
+        await ws.send(json.dumps({"type": "config", "agenda": agenda}))
         ready = json.loads(await ws.recv())
         assert ready["type"] == "ready", ready
         print("ready:", ready)
@@ -77,6 +80,10 @@ async def main(url: str, speed: float):
                     agenda = f" 議題{m['agenda']}" if m["agenda"] is not None else ""
                     print(f"  {now:5.2f}s LABEL  #{m['id']}: {m['label']}{kind}{agenda} "
                           f"(段階 {m['stage']}, 類似度 {m['score']}, {m['latencyMs']:.0f}ms)")
+                elif m["type"] == "topic":
+                    print(f"  {now:5.2f}s TOPIC  {m['title']} / いま: {m['current']} "
+                          f"({m['utterances']}発話, {m['latencyMs']}ms)\n           要約: {m['summary']}\n"
+                          f"           キーワード: {m['keywords']} / 流れ: {m['history']}")
                 elif m["type"] == "error":
                     print("  ERROR", m["message"])
 
@@ -103,5 +110,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="ws://127.0.0.1:8765/ws")
     ap.add_argument("--speed", type=float, default=1.0)
+    ap.add_argument("--no-agenda", action="store_true")
     args = ap.parse_args()
-    asyncio.run(main(args.url, args.speed))
+    asyncio.run(main(args.url, args.speed, "" if args.no_agenda else AGENDA))

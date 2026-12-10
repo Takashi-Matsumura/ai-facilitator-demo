@@ -16,6 +16,8 @@ Silero VAD で発話区間を切り出して mlx-whisper (large-v3-turbo) で文
     {"type":"final","id":n,"text":"...","audioSec":x,"latencySec":y}
     {"type":"label","id":n,"label":"topic|chat|progress|backchannel","kind":...,"agenda":i,
      "score":s,"stage":"A|B|C","latencyMs":z}   ※議題が入力されているときのみ
+    {"type":"topic","title":"...","current":"...","summary":"...","keywords":[...],
+     "history":[{"atSec":x,"current":"..."}],"atSec":x,"utterances":n,"latencyMs":z}
     {"type":"error","message":"..."}
 """
 
@@ -38,6 +40,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect  # noqa: E402
 from silero_vad import VADIterator, load_silero_vad  # noqa: E402
 
 from relevance import EMBED_MODEL, LLM_MODEL, Models, RelevanceClassifier  # noqa: E402
+from topic import TopicTracker  # noqa: E402
 
 log = logging.getLogger("asr-worker")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -58,6 +61,8 @@ RELEVANCE_ENABLED = os.environ.get("RELEVANCE", "1") != "0"
 RELEVANCE_MODE = os.environ.get("RELEVANCE_MODE", "abc")
 RELEVANCE_HI = float(os.environ.get("RELEVANCE_HI", "0.83"))
 RELEVANCE_LO = float(os.environ.get("RELEVANCE_LO", "0.79"))
+# 「何について話しているか」の更新
+TOPIC_ENABLED = os.environ.get("TOPIC", "1") != "0"
 
 MODEL_REPO = os.environ.get("ASR_MODEL", "mlx-community/whisper-large-v3-turbo")
 ALLOWED_ORIGINS = set(
@@ -95,7 +100,7 @@ def transcribe(audio: np.ndarray, prompt: str | None) -> str:
     return "" if text in HALLUCINATIONS else text
 
 
-relevance_models: Models | None = None
+llm_models: Models | None = None
 
 
 def _load_relevance() -> Models:
@@ -123,12 +128,12 @@ async def lifespan(_app: FastAPI):
         executor, transcribe, np.zeros(SR, dtype=np.float32), None
     )
     log.info("model ready: %s (%.1fs)", MODEL_REPO, time.perf_counter() - t0)
-    if RELEVANCE_ENABLED:
-        global relevance_models
+    if RELEVANCE_ENABLED or TOPIC_ENABLED:
+        global llm_models
         t0 = time.perf_counter()
-        relevance_models = await asyncio.get_running_loop().run_in_executor(executor, _load_relevance)
-        log.info("relevance ready: mode=%s hi=%s lo=%s (%.1fs)",
-                 RELEVANCE_MODE, RELEVANCE_HI, RELEVANCE_LO, time.perf_counter() - t0)
+        llm_models = await asyncio.get_running_loop().run_in_executor(executor, _load_relevance)
+        log.info("llm ready: relevance=%s (mode=%s hi=%s lo=%s) topic=%s (%.1fs)", RELEVANCE_ENABLED,
+                 RELEVANCE_MODE, RELEVANCE_HI, RELEVANCE_LO, TOPIC_ENABLED, time.perf_counter() - t0)
     yield
     executor.shutdown(wait=False, cancel_futures=True)
 
@@ -142,9 +147,12 @@ class Session:
         # 議題を文字起こしのヒント（initial_prompt）として渡す
         self.prompt = ("議題：" + "、".join(agenda) + "。") if agenda else None
         self.classifier = (
-            RelevanceClassifier(relevance_models, agenda, mode=RELEVANCE_MODE, hi=RELEVANCE_HI, lo=RELEVANCE_LO)
-            if relevance_models is not None and agenda else None
+            RelevanceClassifier(llm_models, agenda, mode=RELEVANCE_MODE, hi=RELEVANCE_HI, lo=RELEVANCE_LO)
+            if RELEVANCE_ENABLED and llm_models is not None and agenda else None
         )
+        self.topic = TopicTracker(llm_models) if TOPIC_ENABLED and llm_models is not None else None
+        self.topic_busy = False
+        self.samples_fed = 0  # 受け取った音声の長さ（音声上の現在時刻の算出用）
         self.vad = VADIterator(vad_model, sampling_rate=SR, min_silence_duration_ms=MIN_SILENCE_MS)
         self.pending = np.zeros(0, dtype=np.float32)  # VAD チャンクに満たない端数
         self.preroll: list[np.ndarray] = []
@@ -168,6 +176,7 @@ class Session:
         t.add_done_callback(self.tasks.discard)
 
     async def feed(self, samples: np.ndarray):
+        self.samples_fed += len(samples)
         self.pending = np.concatenate([self.pending, samples])
         while len(self.pending) >= VAD_CHUNK:
             chunk, self.pending = self.pending[:VAD_CHUNK], self.pending[VAD_CHUNK:]
@@ -222,6 +231,7 @@ class Session:
 
     def finalize(self, speaking_after: bool):
         audio = np.concatenate(self.segment)
+        at_sec = self.samples_fed / SR  # 発話の終わりの、音声上の時刻
         seg_id = self.next_id
         self.next_id += 1
         self.segment = [] if speaking_after else None
@@ -246,15 +256,41 @@ class Session:
                 await self.send({"type": "label", "id": seg_id, "label": j.label, "kind": j.kind,
                                  "agenda": j.agenda, "score": None if j.score is None else round(j.score, 3),
                                  "stage": j.stage, "latencyMs": j.latency_ms})
+            if text and self.topic is not None:
+                self.topic.add(text, at_sec)
+                self.maybe_update_topic()
 
         self.spawn(run())
         # audio はこのクロージャが終わると参照が切れ、破棄される
 
+    def maybe_update_topic(self, force: bool = False):
+        # 更新中なら次の機会に回す（更新要求を溜めない）
+        if self.topic is None or self.topic_busy:
+            return
+        if not (self.topic.should_update() or (force and self.topic.pending)):
+            return
+        self.topic_busy = True
+        batch = self.topic.take()
+
+        async def run():
+            try:
+                res = await self.loop.run_in_executor(executor, self.topic.update, batch)
+                if res:
+                    await self.send({"type": "topic", **res})
+            finally:
+                self.topic_busy = False
+
+        self.spawn(run())
+
     async def close(self):
         if self.segment:
             self.finalize(speaking_after=False)
-        if self.tasks:
-            await asyncio.gather(*self.tasks, return_exceptions=True)
+        while self.tasks:
+            await asyncio.gather(*list(self.tasks), return_exceptions=True)
+        # 停止時に、まだ反映していない発話でまとめを最終更新する
+        self.maybe_update_topic(force=True)
+        while self.tasks:
+            await asyncio.gather(*list(self.tasks), return_exceptions=True)
         self.vad.reset_states()
 
 
@@ -286,8 +322,8 @@ async def ws_endpoint(ws: WebSocket):
                 # 画面に表示する、このワーカーが使っているモデル（判定が無効なら null）
                 "models": {
                     "asr": MODEL_REPO,
-                    "embedding": EMBED_MODEL if relevance_models is not None else None,
-                    "llm": LLM_MODEL if relevance_models is not None else None,
+                    "embedding": EMBED_MODEL if RELEVANCE_ENABLED and llm_models is not None else None,
+                    "llm": LLM_MODEL if llm_models is not None else None,
                 },
             })
             log.info("session started (agenda: %d items)", len(agenda))
