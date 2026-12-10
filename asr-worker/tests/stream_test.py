@@ -26,9 +26,11 @@ LINES = [
     ("Kyoko", "今日の議題は、来月の社内勉強会の企画についてです。"),
     ("Reed", "まずは社内でやってみて、反応を見てから外部講師を検討するのがいいと思います。"),
     ("Flo", "はい、はい。"),
+    ("Reed", "ところで、お昼どうします？新しくできたカレー屋さん、気になってるんですよ。"),
+    ("Flo", "賛成です。"),
     ("Kyoko", "資料の作成は私が担当して、再来週の水曜日までに下書きを共有します。"),
 ]
-AGENDA = "議題：来月の社内勉強会の企画。テーマ、会場、講師、参加者への案内、事前アンケート、担当と期限。"
+AGENDA = "勉強会のテーマ\n会場と日程\n講師の選定\n資料と案内の準備\n事前アンケート"
 
 
 def synth(voice: str, text: str) -> np.ndarray:
@@ -53,7 +55,9 @@ async def main(url: str, speed: float):
 
     async with websockets.connect(url, origin="http://localhost:3000") as ws:
         await ws.send(json.dumps({"type": "config", "agenda": AGENDA}))
-        assert json.loads(await ws.recv())["type"] == "ready"
+        ready = json.loads(await ws.recv())
+        assert ready["type"] == "ready", ready
+        print("ready:", ready)
 
         start = time.perf_counter()
         finals = []
@@ -68,6 +72,11 @@ async def main(url: str, speed: float):
                     finals.append((m, now))
                     print(f"  {now:5.2f}s FINAL  #{m['id']}: {m['text']}  "
                           f"(音声 {m['audioSec']}s / 文字起こし {m['latencySec']}s)")
+                elif m["type"] == "label":
+                    kind = f"/{m['kind']}" if m["kind"] else ""
+                    agenda = f" 議題{m['agenda']}" if m["agenda"] is not None else ""
+                    print(f"  {now:5.2f}s LABEL  #{m['id']}: {m['label']}{kind}{agenda} "
+                          f"(段階 {m['stage']}, 類似度 {m['score']}, {m['latencyMs']:.0f}ms)")
                 elif m["type"] == "error":
                     print("  ERROR", m["message"])
 

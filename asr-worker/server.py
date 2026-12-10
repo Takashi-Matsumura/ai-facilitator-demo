@@ -14,6 +14,8 @@ Silero VAD で発話区間を切り出して mlx-whisper (large-v3-turbo) で文
     {"type":"vad","speaking":true|false}
     {"type":"partial","id":n,"text":"..."}
     {"type":"final","id":n,"text":"...","audioSec":x,"latencySec":y}
+    {"type":"label","id":n,"label":"topic|chat|progress|backchannel","kind":...,"agenda":i,
+     "score":s,"stage":"A|B|C","latencyMs":z}   ※議題が入力されているときのみ
     {"type":"error","message":"..."}
 """
 
@@ -23,6 +25,7 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 import asyncio  # noqa: E402
 import json  # noqa: E402
+import re  # noqa: E402
 import logging  # noqa: E402
 import time  # noqa: E402
 from contextlib import asynccontextmanager  # noqa: E402
@@ -33,6 +36,8 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect  # noqa: E402
 from silero_vad import VADIterator, load_silero_vad  # noqa: E402
+
+from relevance import Models, RelevanceClassifier  # noqa: E402
 
 log = logging.getLogger("asr-worker")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -46,6 +51,13 @@ MIN_SEGMENT_SEC = 0.4  # これより短い区間は文字起こししない（�
 PARTIAL_EVERY_SEC = 1.0
 MAX_FRAME_BYTES = 64 * 1024
 MAX_AGENDA_CHARS = 1000
+MAX_AGENDA_ITEMS = 20
+
+# 議題関連度の判定（eval/relevance_eval.py の結果から abc 方式・しきい値を選定）
+RELEVANCE_ENABLED = os.environ.get("RELEVANCE", "1") != "0"
+RELEVANCE_MODE = os.environ.get("RELEVANCE_MODE", "abc")
+RELEVANCE_HI = float(os.environ.get("RELEVANCE_HI", "0.83"))
+RELEVANCE_LO = float(os.environ.get("RELEVANCE_LO", "0.79"))
 
 MODEL_REPO = os.environ.get("ASR_MODEL", "mlx-community/whisper-large-v3-turbo")
 ALLOWED_ORIGINS = set(
@@ -83,6 +95,26 @@ def transcribe(audio: np.ndarray, prompt: str | None) -> str:
     return "" if text in HALLUCINATIONS else text
 
 
+relevance_models: Models | None = None
+
+
+def _load_relevance() -> Models:
+    models = Models()
+    # 初回呼び出しのコンパイルを済ませておく
+    RelevanceClassifier(models, ["ウォームアップ"], mode="ac").classify("ウォームアップです")
+    return models
+
+
+def parse_agenda(text: str) -> list[str]:
+    """1行1議題。先頭の番号・記号（「1.」「・」「-」など）は取り除く。"""
+    items = []
+    for line in text.splitlines():
+        line = re.sub(r"^\s*(?:[0-9０-９]+[.)．、）]|[・\-*●○■□]|議題[:：])\s*", "", line).strip()
+        if line:
+            items.append(line)
+    return items[:MAX_AGENDA_ITEMS]
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # モデル読み込みと初回コンパイルを先に済ませ、最初の発話の遅延を抑える
@@ -91,6 +123,12 @@ async def lifespan(_app: FastAPI):
         executor, transcribe, np.zeros(SR, dtype=np.float32), None
     )
     log.info("model ready: %s (%.1fs)", MODEL_REPO, time.perf_counter() - t0)
+    if RELEVANCE_ENABLED:
+        global relevance_models
+        t0 = time.perf_counter()
+        relevance_models = await asyncio.get_running_loop().run_in_executor(executor, _load_relevance)
+        log.info("relevance ready: mode=%s hi=%s lo=%s (%.1fs)",
+                 RELEVANCE_MODE, RELEVANCE_HI, RELEVANCE_LO, time.perf_counter() - t0)
     yield
     executor.shutdown(wait=False, cancel_futures=True)
 
@@ -99,9 +137,14 @@ app = FastAPI(lifespan=lifespan)
 
 
 class Session:
-    def __init__(self, ws: WebSocket, prompt: str | None):
+    def __init__(self, ws: WebSocket, agenda: list[str]):
         self.ws = ws
-        self.prompt = prompt
+        # 議題を文字起こしのヒント（initial_prompt）として渡す
+        self.prompt = ("議題：" + "、".join(agenda) + "。") if agenda else None
+        self.classifier = (
+            RelevanceClassifier(relevance_models, agenda, mode=RELEVANCE_MODE, hi=RELEVANCE_HI, lo=RELEVANCE_LO)
+            if relevance_models is not None and agenda else None
+        )
         self.vad = VADIterator(vad_model, sampling_rate=SR, min_silence_duration_ms=MIN_SILENCE_MS)
         self.pending = np.zeros(0, dtype=np.float32)  # VAD チャンクに満たない端数
         self.preroll: list[np.ndarray] = []
@@ -197,6 +240,12 @@ class Session:
                 "audioSec": round(len(audio) / SR, 2),
                 "latencySec": round(time.perf_counter() - t0, 3),
             })
+            if text and self.classifier is not None:
+                # 推論スレッドは FIFO なので、判定も発話順に実行される（文脈の順序が保たれる）
+                j = await self.loop.run_in_executor(executor, self.classifier.classify, text)
+                await self.send({"type": "label", "id": seg_id, "label": j.label, "kind": j.kind,
+                                 "agenda": j.agenda, "score": None if j.score is None else round(j.score, 3),
+                                 "stage": j.stage, "latencyMs": j.latency_ms})
 
         self.spawn(run())
         # audio はこのクロージャが終わると参照が切れ、破棄される
@@ -230,10 +279,10 @@ async def ws_endpoint(ws: WebSocket):
             cfg = json.loads(first)
             if cfg.get("type") != "config":
                 raise ValueError("最初のメッセージは config である必要があります")
-            agenda = str(cfg.get("agenda") or "").strip()[:MAX_AGENDA_CHARS] or None
+            agenda = parse_agenda(str(cfg.get("agenda") or "")[:MAX_AGENDA_CHARS])
             session = Session(ws, agenda)
-            await session.send({"type": "ready"})
-            log.info("session started (agenda: %s chars)", len(agenda or ""))
+            await session.send({"type": "ready", "agenda": agenda, "relevance": session.classifier is not None})
+            log.info("session started (agenda: %d items)", len(agenda))
 
             while True:
                 msg = await ws.receive()

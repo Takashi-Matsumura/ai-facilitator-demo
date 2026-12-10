@@ -4,21 +4,57 @@ import { useEffect, useRef, useState } from "react";
 
 const WS_URL = process.env.NEXT_PUBLIC_ASR_WS_URL ?? "ws://127.0.0.1:8765/ws";
 
+type Label = {
+  label: "topic" | "chat" | "progress" | "backchannel";
+  kind: "内容" | "決定" | "ToDo" | "質問" | null;
+  agenda: number | null;
+  score: number | null;
+  stage: "A" | "B" | "C";
+  latencyMs: number;
+};
+
 type Utterance = {
   id: number;
   text: string;
   final: boolean;
   latencySec?: number;
+  label?: Label;
 };
 
 type Status = "idle" | "connecting" | "recording" | "stopping" | "error";
 
 type ServerMessage =
-  | { type: "ready" }
+  | { type: "ready"; agenda: string[]; relevance: boolean }
   | { type: "vad"; speaking: boolean }
   | { type: "partial"; id: number; text: string }
   | { type: "final"; id: number; text: string; audioSec: number; latencySec: number }
+  | ({ type: "label"; id: number } & Label)
   | { type: "error"; message: string };
+
+// 議題に関係しない発話（薄く表示し、まとめて隠せる）
+const isNoise = (l?: Label) => l?.label === "chat" || l?.label === "backchannel";
+
+function chip(l: Label): { text: string; className: string } {
+  switch (l.label) {
+    case "chat":
+      return { text: "雑談", className: "bg-zinc-100 text-zinc-500 dark:bg-zinc-800" };
+    case "backchannel":
+      return { text: "相づち", className: "bg-zinc-100 text-zinc-500 dark:bg-zinc-800" };
+    case "progress":
+      return { text: "進行", className: "bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300" };
+    case "topic":
+      switch (l.kind) {
+        case "決定":
+          return { text: "決定", className: "bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300" };
+        case "ToDo":
+          return { text: "ToDo", className: "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300" };
+        case "質問":
+          return { text: "質問", className: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" };
+        default:
+          return { text: "議題", className: "bg-sky-50 text-sky-800 dark:bg-sky-950 dark:text-sky-300" };
+      }
+  }
+}
 
 type Audio = { ctx: AudioContext; stream: MediaStream };
 
@@ -28,6 +64,9 @@ export default function LiveTranscriber() {
   const [speaking, setSpeaking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [utterances, setUtterances] = useState<Utterance[]>([]);
+  const [agendaItems, setAgendaItems] = useState<string[]>([]);
+  const [relevance, setRelevance] = useState<boolean | null>(null);
+  const [hideNoise, setHideNoise] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<Audio | null>(null);
@@ -60,6 +99,8 @@ export default function LiveTranscriber() {
     const m = JSON.parse(ev.data) as ServerMessage;
     switch (m.type) {
       case "ready":
+        setAgendaItems(m.agenda);
+        setRelevance(m.relevance);
         setStatus("recording");
         break;
       case "vad":
@@ -71,6 +112,13 @@ export default function LiveTranscriber() {
       case "final":
         upsert(m.id, m.text, true, m.latencySec);
         break;
+      case "label": {
+        const label: Label = {
+          label: m.label, kind: m.kind, agenda: m.agenda, score: m.score, stage: m.stage, latencyMs: m.latencyMs,
+        };
+        setUtterances((prev) => prev.map((u) => (u.id === m.id ? { ...u, label } : u)));
+        break;
+      }
       case "error":
         setError(m.message);
         setStatus("error");
@@ -137,14 +185,16 @@ export default function LiveTranscriber() {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       <label className="flex shrink-0 flex-col gap-1 text-sm">
-        <span className="font-medium">議題（文字起こしのヒントとして使います）</span>
+        <span className="font-medium">
+          議題（1行に1つ。文字起こしのヒントと、議題に関係する発話かの判定に使います）
+        </span>
         <textarea
           className="min-h-20 rounded border border-zinc-300 p-2 dark:border-zinc-700 dark:bg-zinc-900"
           value={agenda}
           onChange={(e) => setAgenda(e.target.value)}
           disabled={running}
           maxLength={1000}
-          placeholder="例：来月の社内勉強会の企画。テーマ、会場、講師、参加者への案内"
+          placeholder={"例：\n勉強会のテーマ\n会場と日程\n講師の選定"}
         />
       </label>
 
@@ -174,22 +224,49 @@ export default function LiveTranscriber() {
           {status === "idle" && "停止中"}
           {status === "error" && "エラー"}
         </span>
-        <span className="ml-auto text-xs text-zinc-500">音声は保存されません（ローカルで処理）</span>
+        <label className="ml-auto flex items-center gap-1 text-sm">
+          <input type="checkbox" checked={hideNoise} onChange={(e) => setHideNoise(e.target.checked)} />
+          雑談・相づちを隠す
+        </label>
       </div>
+
+      <p className="shrink-0 text-xs text-zinc-500">
+        音声は保存されません（すべてローカルで処理）。
+        {relevance === false && " 議題が未入力のため、議題に関係するかの判定は行っていません。"}
+      </p>
 
       {error && <p className="shrink-0 rounded bg-red-50 p-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
 
       {/* 新しい発話を上に表示する（降順）。スクロールはこの一覧の中だけで起き、上部の操作部は常に見える */}
       <ol className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto rounded border border-zinc-200 p-3 dark:border-zinc-800">
         {utterances.length === 0 && <li className="text-sm text-zinc-400">ここに文字起こしが表示されます</li>}
-        {utterances.toReversed().map((u) => (
-          <li key={u.id} className={u.final ? "" : "text-zinc-400 italic"}>
-            {u.text}
-            {u.final && u.latencySec !== undefined && (
-              <span className="ml-2 text-xs text-zinc-400">{u.latencySec.toFixed(2)}s</span>
-            )}
-          </li>
-        ))}
+        {utterances
+          .filter((u) => !(hideNoise && isNoise(u.label)))
+          .toReversed()
+          .map((u) => {
+            const c = u.label && chip(u.label);
+            const agendaName = u.label?.agenda != null ? agendaItems[u.label.agenda] : undefined;
+            return (
+              <li
+                key={u.id}
+                className={`flex items-baseline gap-2 ${!u.final ? "text-zinc-400 italic" : isNoise(u.label) ? "text-zinc-400" : ""}`}
+              >
+                <span
+                  className={`w-12 shrink-0 rounded px-1.5 py-0.5 text-center text-xs not-italic ${c ? c.className : "text-zinc-300"}`}
+                  title={u.label ? `段階 ${u.label.stage} / 類似度 ${u.label.score ?? "-"} / ${u.label.latencyMs}ms` : undefined}
+                >
+                  {c ? c.text : u.final && relevance ? "判定中" : ""}
+                </span>
+                <span className="flex-1">
+                  {u.text}
+                  {agendaName && <span className="ml-2 text-xs text-sky-700 dark:text-sky-400">#{agendaName}</span>}
+                  {u.final && u.latencySec !== undefined && (
+                    <span className="ml-2 text-xs text-zinc-400">{u.latencySec.toFixed(2)}s</span>
+                  )}
+                </span>
+              </li>
+            );
+          })}
       </ol>
     </div>
   );
