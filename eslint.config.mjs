@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Python ワーカー・ベンチマークの仮想環境（torch 同梱の JS を除外）
+    "**/.venv/**",
   ]),
 ]);
 

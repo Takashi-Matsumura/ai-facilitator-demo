@@ -1,0 +1,17 @@
+[project]
+name = "asr-worker"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.167.0",
+    "mlx-whisper>=0.4.3",
+    "numpy>=2.5.5",
+    "silero-vad>=6.3",
+    "uvicorn[standard]>=0.56.0",
+]
+
+[dependency-groups]
+dev = [
+    "soundfile>=0.14.0",
+    "websockets>=17.4",
+]
