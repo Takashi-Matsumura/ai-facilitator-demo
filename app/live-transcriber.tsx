@@ -2,14 +2,20 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import CompareView, { type CompareConfig, type CompareResult, type CompareState } from "./compare-view";
+
 const WS_URL = process.env.NEXT_PUBLIC_ASR_WS_URL ?? "ws://127.0.0.1:8765/ws";
 
 type Source = "mic" | "tab";
 
+// 2 段構え：途中結果（partial）→ 速報（fast）→ 清書（clean）の順に置き換わる
+type Stage = "partial" | "fast" | "clean";
+
 type Utterance = {
-  id: number;
+  key: string; // 速報は "f<id>"、清書は "c<id>"（id は別々の連番）
+  startSec?: number; // 音声上の開始時刻（途中結果では未定）
   text: string;
-  final: boolean;
+  stage: Stage;
   latencySec?: number;
 };
 
@@ -29,17 +35,28 @@ type Topic = {
 type Status = "idle" | "connecting" | "recording" | "stopping" | "error";
 
 type ServerMessage =
-  | { type: "ready"; models: Models }
+  | { type: "ready"; models: Models; twoPass?: boolean }
   | { type: "vad"; speaking: boolean }
   | { type: "partial"; id: number; text: string }
-  | { type: "final"; id: number; text: string; audioSec: number; latencySec: number }
+  | { type: "final"; id: number; text: string; startSec: number; audioSec: number; latencySec: number }
+  | { type: "clean"; id: number; replaces: number[]; text: string; startSec: number; audioSec: number; latencySec: number }
   | ({ type: "topic" } & Topic)
   | { type: "label" } // 議題が空のときは届かない（議題関連度の判定は現在使っていない）
+  | { type: "compare_start"; audioSec: number; truncated: boolean; realtime: string; configs: CompareConfig[] }
+  | ({ type: "compare_result"; name: string; model: string } & CompareResult)
+  | { type: "compare_done" }
   | { type: "error"; message: string };
 
 type Audio = { ctx: AudioContext; stream: MediaStream };
 
 // "mlx-community/whisper-large-v3-turbo" → "whisper-large-v3-turbo"（完全な名前は title で表示）
+// 2 段構えでは、速報は薄く表示し、清書に置き換わったら通常の濃さにする
+const STAGE_CLASS: Record<Stage, string> = {
+  partial: "text-zinc-400 italic",
+  fast: "text-zinc-500 dark:text-zinc-400",
+  clean: "",
+};
+
 const shortName = (repo: string) => repo.split("/").pop() ?? repo;
 
 const mmss = (sec: number) => {
@@ -74,7 +91,11 @@ export default function LiveTranscriber() {
   const [error, setError] = useState<string | null>(null);
   const [utterances, setUtterances] = useState<Utterance[]>([]);
   const [models, setModels] = useState<Models | null>(null);
+  const [twoPass, setTwoPass] = useState(false);
   const [topic, setTopic] = useState<Topic | null>(null);
+  const [compareMode, setCompareMode] = useState(false);
+  const [compare, setCompare] = useState<CompareState | null>(null);
+  const [view, setView] = useState<"transcript" | "compare">("transcript");
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<Audio | null>(null);
@@ -102,16 +123,37 @@ export default function LiveTranscriber() {
     wsRef.current = null;
   }
 
-  function upsert(id: number, text: string, final: boolean, latencySec?: number) {
+  /** 途中結果・速報を反映する（同じ発話は 1 行を上書き）。 */
+  function upsertFast(id: number, text: string, stage: "partial" | "fast", startSec?: number, latencySec?: number) {
+    const key = `f${id}`;
     setUtterances((prev) => {
-      const i = prev.findIndex((u) => u.id === id);
-      if (final && !text) return i === -1 ? prev : prev.filter((u) => u.id !== id);
-      const next: Utterance = { id, text, final, latencySec };
+      const i = prev.findIndex((u) => u.key === key);
+      if (stage === "fast" && !text) return i === -1 ? prev : prev.filter((u) => u.key !== key);
+      const next: Utterance = { key, text, stage, startSec, latencySec };
       if (i === -1) return [...prev, next];
-      if (prev[i].final) return prev; // 確定後に遅れて届いた途中結果は無視
+      if (prev[i].stage !== "partial") return prev; // 確定後に遅れて届いた途中結果は無視
       const copy = prev.slice();
       copy[i] = next;
       return copy;
+    });
+  }
+
+  /** 清書で、対応する速報をまとめて置き換える。 */
+  function applyClean(m: Extract<ServerMessage, { type: "clean" }>) {
+    const replaced = new Set(m.replaces.map((id) => `f${id}`));
+    setUtterances((prev) => {
+      const first = prev.findIndex((u) => replaced.has(u.key));
+      const rest = prev.filter((u) => !replaced.has(u.key));
+      if (!m.text) return rest;
+      const next: Utterance = { key: `c${m.id}`, text: m.text, stage: "clean", startSec: m.startSec, latencySec: m.latencySec };
+      // 置き換えた速報の位置に入れる。対応する速報がなければ、開始時刻の順に入れる
+      const at = first !== -1
+        ? prev.slice(0, first).filter((u) => !replaced.has(u.key)).length
+        : (() => {
+            const j = rest.findIndex((u) => (u.startSec ?? Infinity) > m.startSec);
+            return j === -1 ? rest.length : j;
+          })();
+      return [...rest.slice(0, at), next, ...rest.slice(at)];
     });
   }
 
@@ -120,22 +162,43 @@ export default function LiveTranscriber() {
     switch (m.type) {
       case "ready":
         setModels(m.models);
+        setTwoPass(m.twoPass === true);
         setStatus("recording");
         break;
       case "vad":
         setSpeaking(m.speaking);
         break;
       case "partial":
-        upsert(m.id, m.text, false);
+        upsertFast(m.id, m.text, "partial");
         break;
       case "final":
-        upsert(m.id, m.text, true, m.latencySec);
+        upsertFast(m.id, m.text, "fast", m.startSec, m.latencySec);
+        break;
+      case "clean":
+        applyClean(m);
         break;
       case "topic":
         setTopic({
           title: m.title, current: m.current, summary: m.summary, keywords: m.keywords,
           history: m.history, atSec: m.atSec, utterances: m.utterances, latencyMs: m.latencyMs,
         });
+        break;
+      case "compare_start":
+        setCompare({
+          audioSec: m.audioSec, truncated: m.truncated, realtime: m.realtime, configs: m.configs,
+          results: {}, done: false,
+        });
+        setView("compare");
+        break;
+      case "compare_result": {
+        const r: CompareResult = m.error !== undefined
+          ? { key: m.key, error: m.error }
+          : { key: m.key, text: m.text, elapsedSec: m.elapsedSec };
+        setCompare((c) => (c ? { ...c, results: { ...c.results, [m.key]: r } } : c));
+        break;
+      }
+      case "compare_done":
+        setCompare((c) => (c ? { ...c, done: true } : c));
         break;
       case "error":
         setError(m.message);
@@ -150,6 +213,8 @@ export default function LiveTranscriber() {
     setStatus("connecting");
     setUtterances([]);
     setTopic(null);
+    setCompare(null);
+    setView("transcript");
     try {
       const stream = await captureAudio(src);
       const ctx = new AudioContext();
@@ -168,7 +233,7 @@ export default function LiveTranscriber() {
       const ws = new WebSocket(WS_URL);
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
-      ws.onopen = () => ws.send(JSON.stringify({ type: "config", agenda: "" }));
+      ws.onopen = () => ws.send(JSON.stringify({ type: "config", agenda: "", compare: compareMode }));
       ws.onmessage = onMessage;
       ws.onerror = () => {
         setError(`文字起こしワーカー（${WS_URL}）に接続できません。起動しているか確認してください。`);
@@ -226,6 +291,13 @@ export default function LiveTranscriber() {
             >
               マイクで文字起こし
             </button>
+            <label
+              className="flex items-center gap-1 text-sm"
+              title="セッションの間だけ音声をメモリに保持し、停止後に時間をかけた文字起こしと並べて比べます（ディスクには保存しません。上限20分）"
+            >
+              <input type="checkbox" checked={compareMode} onChange={(e) => setCompareMode(e.target.checked)} />
+              比較モード（検証用）
+            </label>
           </>
         )}
         <span className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
@@ -236,7 +308,11 @@ export default function LiveTranscriber() {
           />
           {status === "connecting" && (source === "tab" ? "共有するタブを選んでください…" : "接続中…")}
           {status === "recording" && `${source === "tab" ? "タブ音声" : "マイク"}：${speaking ? "発話を検出中" : "待機中"}`}
-          {status === "stopping" && "確定待ち…"}
+          {status === "stopping" &&
+            (compare && !compare.done
+              ? `清書中…（${Object.keys(compare.results).length}/${compare.configs.length}）`
+              : "確定待ち…")}
+          {status === "recording" && compareMode && <span className="text-xs text-amber-700">比較モード：音声をメモリに保持中</span>}
           {status === "idle" && "停止中"}
           {status === "error" && "エラー"}
         </span>
@@ -244,6 +320,7 @@ export default function LiveTranscriber() {
 
       <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-500">
         <span>
+          {twoPass && "薄い文字は速報で、数秒後に清書（区切り直して起こし直した結果）に置き換わります。"}
           音声は保存されません（すべてローカルで処理）。タブの音声は Chrome / Edge で、共有時に「タブの音声も共有」をオンにしてください。
         </span>
         <span className="ml-auto flex flex-wrap gap-x-3">
@@ -312,18 +389,44 @@ export default function LiveTranscriber() {
         )}
       </section>
 
-      {/* 新しい発話を上に表示する（降順）。スクロールはこの一覧の中だけで起き、上部の操作部は常に見える */}
+      {compare && (
+        <div className="flex shrink-0 gap-1 text-sm" role="tablist">
+          {(["transcript", "compare"] as const).map((v) => (
+            <button
+              key={v}
+              role="tab"
+              aria-selected={view === v}
+              className={`rounded px-3 py-1 ${view === v ? "bg-zinc-800 text-white dark:bg-zinc-200 dark:text-black" : "border border-zinc-300 dark:border-zinc-700"}`}
+              onClick={() => setView(v)}
+            >
+              {v === "transcript" ? "文字起こし" : "比較結果"}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {compare && view === "compare" ? (
+        <CompareView state={compare} />
+      ) : (
+      /* 新しい発話を上に表示する（降順）。スクロールはこの一覧の中だけで起き、上部の操作部は常に見える */
       <ol className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto rounded border border-zinc-200 p-3 dark:border-zinc-800">
         {utterances.length === 0 && <li className="text-sm text-zinc-400">ここに文字起こしが表示されます</li>}
         {utterances.toReversed().map((u) => (
-          <li key={u.id} className={u.final ? "" : "text-zinc-400 italic"}>
+          <li key={u.key} className={STAGE_CLASS[u.stage]}>
             {u.text}
-            {u.final && u.latencySec !== undefined && (
-              <span className="ml-2 text-xs text-zinc-400">{u.latencySec.toFixed(2)}s</span>
+            {u.stage !== "partial" && u.latencySec !== undefined && (
+              <span
+                className="ml-2 text-xs text-zinc-400"
+                title={u.stage === "clean" ? "清書の区切りが決まってから結果が出るまで" : "文字起こしにかかった時間"}
+              >
+                {twoPass && (u.stage === "clean" ? "清書 " : "速報 ")}
+                {u.latencySec.toFixed(2)}s
+              </span>
             )}
           </li>
         ))}
       </ol>
+      )}
     </div>
   );
 }

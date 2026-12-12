@@ -45,7 +45,7 @@ def synth(voice: str, text: str) -> np.ndarray:
         return sf.read(wav, dtype="float32")[0]
 
 
-async def main(url: str, speed: float, agenda: str):
+async def main(url: str, speed: float, agenda: str, compare: bool):
     gap = np.zeros(int(SR * GAP_SEC), dtype=np.float32)
     parts, ends, t = [gap], [], len(gap)
     for voice, text in LINES:
@@ -57,13 +57,14 @@ async def main(url: str, speed: float, agenda: str):
     audio = np.concatenate(parts)
 
     async with websockets.connect(url, origin="http://localhost:3000") as ws:
-        await ws.send(json.dumps({"type": "config", "agenda": agenda}))
+        await ws.send(json.dumps({"type": "config", "agenda": agenda, "compare": compare}))
         ready = json.loads(await ws.recv())
         assert ready["type"] == "ready", ready
         print("ready:", ready)
 
         start = time.perf_counter()
         finals = []
+        cleans = []
 
         async def reader():
             async for raw in ws:
@@ -75,6 +76,10 @@ async def main(url: str, speed: float, agenda: str):
                     finals.append((m, now))
                     print(f"  {now:5.2f}s FINAL  #{m['id']}: {m['text']}  "
                           f"(音声 {m['audioSec']}s / 文字起こし {m['latencySec']}s)")
+                elif m["type"] == "clean":
+                    cleans.append((m, now))
+                    print(f"  {now:5.2f}s CLEAN  #{m['id']} (速報 {m['replaces']} を置換): {m['text']}  "
+                          f"(音声 {m['audioSec']}s / 区切れてから {m['latencySec']}s)")
                 elif m["type"] == "label":
                     kind = f"/{m['kind']}" if m["kind"] else ""
                     agenda = f" 議題{m['agenda']}" if m["agenda"] is not None else ""
@@ -84,6 +89,13 @@ async def main(url: str, speed: float, agenda: str):
                     print(f"  {now:5.2f}s TOPIC  {m['title']} / いま: {m['current']} "
                           f"({m['utterances']}発話, {m['latencyMs']}ms)\n           要約: {m['summary']}\n"
                           f"           キーワード: {m['keywords']} / 流れ: {m['history']}")
+                elif m["type"] == "compare_start":
+                    print(f"  {now:5.2f}s COMPARE 開始（音声 {m['audioSec']}s）\n    [リアルタイム] {m['realtime']!r}")
+                elif m["type"] == "compare_result":
+                    body = m.get("error") or f"{m['elapsedSec']}s {m['text']!r}"
+                    print(f"  {now:5.2f}s COMPARE [{m['name']}] {body}")
+                elif m["type"] == "compare_done":
+                    print(f"  {now:5.2f}s COMPARE 完了")
                 elif m["type"] == "error":
                     print("  ERROR", m["message"])
 
@@ -93,17 +105,20 @@ async def main(url: str, speed: float, agenda: str):
             target = start + (i + FRAME) / SR / speed
             await asyncio.sleep(max(0, target - time.perf_counter()))
         await ws.send(json.dumps({"type": "stop"}))
-        await asyncio.wait_for(rd, timeout=30)
+        await asyncio.wait_for(rd, timeout=300 if compare else 30)
 
-    print("\n発話の終わり → final 受信までの遅延:")
-    texts = [(m, at) for m, at in finals if m["text"]]
-    for (voice, line), end in zip(LINES, ends):
-        hit = next(((m, at) for m, at in texts if at >= end), None)
-        if hit:
-            texts.remove(hit)
-            print(f"  {hit[1] - end:5.2f}s  {line}  ->  {hit[0]['text']}")
-        else:
-            print(f"   (なし)  {line}")
+    for label, got in (("速報（final）", finals), ("清書（clean）", cleans)):
+        if not got:
+            continue
+        print(f"\n発話の終わり → {label} 受信までの遅延:")
+        texts = [(m, at) for m, at in got if m["text"]]
+        for (_voice, line), end in zip(LINES, ends):
+            hit = next(((m, at) for m, at in texts if at >= end), None)
+            if hit:
+                texts.remove(hit)
+                print(f"  {hit[1] - end:5.2f}s  {line}  ->  {hit[0]['text']}")
+            else:
+                print(f"   (なし)  {line}")
 
 
 if __name__ == "__main__":
@@ -111,5 +126,6 @@ if __name__ == "__main__":
     ap.add_argument("--url", default="ws://127.0.0.1:8765/ws")
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--no-agenda", action="store_true")
+    ap.add_argument("--compare", action="store_true", help="比較モード（停止後に清書と比べる）")
     args = ap.parse_args()
-    asyncio.run(main(args.url, args.speed, "" if args.no_agenda else AGENDA))
+    asyncio.run(main(args.url, args.speed, "" if args.no_agenda else AGENDA, args.compare))
