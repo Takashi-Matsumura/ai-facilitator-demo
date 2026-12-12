@@ -1,0 +1,107 @@
+{
+ "set": "fleurs-test",
+ "tag": "oracle-turbo-fallback-trim",
+ "pipeline": "oracle",
+ "config": {
+  "model": "mlx-community/whisper-large-v3-turbo",
+  "min_silence_ms": 500,
+  "preroll_sec": 0.3,
+  "max_segment_sec": 20.0,
+  "min_segment_sec": 0.4,
+  "partial_every_sec": 1.0,
+  "partials": true,
+  "vad_threshold": 0.5,
+  "prompt_prev_chars": 0,
+  "fallback": true,
+  "fallback_partials": true,
+  "loop_cut": false,
+  "clean_min_silence_ms": 0,
+  "clean_max_segment_sec": 25.0,
+  "clean_schedule": "fifo",
+  "clean_max_wait_sec": 6.0,
+  "trim_hallu": true
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "python": "3.13.12",
+  "mlx_whisper": "0.4.3",
+  "silero_vad": "6.3",
+  "git": "dcfc9f6+dirty"
+ },
+ "streams": 6,
+ "audioMin": 30.7,
+ "total": {
+  "refLen": 6764,
+  "sub": 244,
+  "del": 69,
+  "ins": 31,
+  "cer": 0.0509
+ },
+ "rtf": 0.067,
+ "latency": null,
+ "fast": null,
+ "wallSec": 125.3,
+ "perStream": [
+  {
+   "id": "fleurs-test-00",
+   "sec": 302.7,
+   "refLen": 1115,
+   "sub": 45,
+   "del": 20,
+   "ins": 1,
+   "cer": 0.0592,
+   "computeSec": 18.47
+  },
+  {
+   "id": "fleurs-test-01",
+   "sec": 302.7,
+   "refLen": 1140,
+   "sub": 40,
+   "del": 10,
+   "ins": 5,
+   "cer": 0.0482,
+   "computeSec": 19.99
+  },
+  {
+   "id": "fleurs-test-02",
+   "sec": 311.0,
+   "refLen": 1097,
+   "sub": 35,
+   "del": 7,
+   "ins": 11,
+   "cer": 0.0483,
+   "computeSec": 21.62
+  },
+  {
+   "id": "fleurs-test-03",
+   "sec": 311.3,
+   "refLen": 1167,
+   "sub": 46,
+   "del": 17,
+   "ins": 4,
+   "cer": 0.0574,
+   "computeSec": 20.89
+  },
+  {
+   "id": "fleurs-test-04",
+   "sec": 305.4,
+   "refLen": 1094,
+   "sub": 34,
+   "del": 9,
+   "ins": 1,
+   "cer": 0.0402,
+   "computeSec": 20.93
+  },
+  {
+   "id": "fleurs-test-05",
+   "sec": 311.8,
+   "refLen": 1151,
+   "sub": 44,
+   "del": 6,
+   "ins": 9,
+   "cer": 0.0513,
+   "computeSec": 21.89
+  }
+ ]
+}

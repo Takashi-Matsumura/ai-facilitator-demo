@@ -76,7 +76,7 @@ def main():
     total = EditCounts()
     per, raw = [], []
     lat, first, audio_sec, compute_sec, forced = [], [], 0.0, 0.0, 0
-    fast_total, fast_lat, two_pass = EditCounts(), [], False
+    fast_total, fast_lat, fast_first, two_pass = EditCounts(), [], [], False
     t_all = time.perf_counter()
     for s in streams:
         audio, _ = sf.read(HERE / "data" / "sets" / args.set / s["wav"], dtype="float32")
@@ -102,8 +102,10 @@ def main():
             two_pass = True
             fast_total += edit_counts(s["ref"], res["fastText"])
             fast_lat += [seg["latency"] for seg in res["fastSegments"]]
+            fast_first += [seg["first_text"] - seg["start"] for seg in res["fastSegments"]
+                           if seg["first_text"] is not None]
         raw.append({"id": s["id"], "ref": s["ref"], "hyp": res["text"], "segments": res["segments"],
-                    "fastHyp": res.get("fastText")})
+                    "fastHyp": res.get("fastText"), "fastSegments": res.get("fastSegments")})
         print(f"{s['id']}: CER {c.cer:.3f}  (S{c.sub} D{c.dele} I{c.ins}/{c.ref_len})  compute {res['computeSec']}s",
               flush=True)
 
@@ -129,6 +131,7 @@ def main():
             "total": fast_total.as_dict(),
             "p50": r(percentile(fast_lat, 50)), "p90": r(percentile(fast_lat, 90)),
             f"within{SPEECH_FAST_SEC}s": r(sum(x <= SPEECH_FAST_SEC for x in fast_lat) / len(fast_lat)),
+            "firstTextP50": r(percentile(fast_first, 50)),  # 発話開始から最初に文字が出るまで
         },
         "wallSec": round(time.perf_counter() - t_all, 1),
         "perStream": per,

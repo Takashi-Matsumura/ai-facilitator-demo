@@ -56,6 +56,10 @@ class RealtimeConfig:
     # 2 段構えの清書：この長さの無音で区切り直して起こす（0 なら清書なし）
     clean_min_silence_ms: int = 0
     clean_max_segment_sec: float = 25.0
+    # 清書をいつ実行するか。fifo: 区切れたらすぐ（速報と同じ列に並ぶ）
+    #   idle: ワーカーが空いているときだけ / silence: ワーカーが空いていて、かつ速報側が発話中でないときだけ
+    clean_schedule: str = "fifo"
+    clean_max_wait_sec: float = 6.0  # idle / silence でも、これだけ待ったら実行する（清書の遅れ基準 10 秒を守る）
     # 文中・文末に紛れた定型の幻覚（「ご視聴ありがとうございました」など）を取り除く
     trim_hallu: bool = False
 
@@ -214,13 +218,27 @@ def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
         ft = done if first_text is None else min(first_text, done)
         segs.append(Segment(start, speech_end, now, done, ft, text, forced, dur))
 
-    def finalize_clean(now: float, ev):
+    clean_queue: list[tuple[float, tuple]] = []  # (区切れた時刻, 区間)
+
+    def finalize_clean(now: float, ev, detected: float):
         _, a, start, speech_end, forced = ev
         if len(a) < cfg.min_segment_sec * SR:
             return
         done, dur, text = w.run(now, whisper_segment, a, cfg.model, None, cfg.fallback, cfg.trim_hallu,
                                 cfg.loop_cut)
-        csegs.append(Segment(start, speech_end, now, done, None, text, forced, dur))
+        csegs.append(Segment(start, speech_end, detected, done, None, text, forced, dur))
+
+    def pump_clean(now: float):
+        while clean_queue:
+            detected, ev = clean_queue[0]
+            overdue = now - detected >= cfg.clean_max_wait_sec
+            free = w.free_at <= now
+            if cfg.clean_schedule == "idle" and not (free or overdue):
+                return
+            if cfg.clean_schedule == "silence" and not ((free and fast.seg is None) or overdue):
+                return
+            clean_queue.pop(0)
+            finalize_clean(now, ev, detected)
 
     n_chunks = len(audio) // VAD_CHUNK
     for k in range(n_chunks):
@@ -244,12 +262,16 @@ def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
         if clean is not None:
             cev = clean.push(chunk, now)
             if cev is not None and cev[0] == "end":
-                finalize_clean(now, cev)
+                clean_queue.append((now, cev))
+            pump_clean(now)
     end = n_chunks * VAD_CHUNK / SR
     if (ev := fast.flush(end)) is not None:  # 音声の終わり（強制分割ではない）
         finalize(end, ev)
-    if clean is not None and (cev := clean.flush(end)) is not None:
-        finalize_clean(end, cev)
+    if clean is not None:
+        if (cev := clean.flush(end)) is not None:
+            clean_queue.append((end, cev))
+        for detected, cev in clean_queue:
+            finalize_clean(max(end, detected), cev, detected)
 
     fast_text = "\n".join(s.text for s in segs if s.text)
     if clean is None:
