@@ -2,7 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { cer, normalizeForCer } from "@/lib/cer";
+import { charDiff } from "@/lib/diff";
+
 import CompareView, { type CompareConfig, type CompareResult, type CompareState } from "./compare-view";
+import MetricsPanel, { CLEAN_LIMIT_SEC, EMPTY_STATS, FAST_LIMIT_SEC, type SessionStats } from "./metrics-panel";
 
 const WS_URL = process.env.NEXT_PUBLIC_ASR_WS_URL ?? "ws://127.0.0.1:8765/ws";
 
@@ -17,6 +21,7 @@ type Utterance = {
   text: string;
   stage: Stage;
   latencySec?: number;
+  before?: string; // 清書のみ：置き換えた速報の文字（差分の表示用）
 };
 
 type Models = { asr: string; embedding: string | null; llm: string | null };
@@ -49,7 +54,6 @@ type ServerMessage =
 
 type Audio = { ctx: AudioContext; stream: MediaStream };
 
-// "mlx-community/whisper-large-v3-turbo" → "whisper-large-v3-turbo"（完全な名前は title で表示）
 // 2 段構えでは、速報は薄く表示し、清書に置き換わったら通常の濃さにする
 const STAGE_CLASS: Record<Stage, string> = {
   partial: "text-zinc-400 italic",
@@ -57,12 +61,68 @@ const STAGE_CLASS: Record<Stage, string> = {
   clean: "",
 };
 
+const STAGE_BADGE: Record<Stage, { label: string; className: string }> = {
+  partial: { label: "途中", className: "border border-dashed border-zinc-300 text-zinc-400 dark:border-zinc-700" },
+  fast: { label: "速報", className: "border border-zinc-300 text-zinc-500 dark:border-zinc-700 dark:text-zinc-400" },
+  clean: { label: "清書", className: "bg-zinc-800 text-white dark:bg-zinc-200 dark:text-black" },
+};
+
+// "mlx-community/whisper-large-v3-turbo" → "whisper-large-v3-turbo"（完全な名前は title で表示）
 const shortName = (repo: string) => repo.split("/").pop() ?? repo;
 
 const mmss = (sec: number) => {
   const s = Math.max(0, Math.floor(sec));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
+
+/** 速報 → 清書で変わった文字を示す。消えた文字は取り消し線、加わった文字は下線。 */
+function DiffText({ before, after }: { before: string; after: string }) {
+  const parts = charDiff(before, after);
+  if (!parts) return <>{after}</>;
+  return (
+    <>
+      {parts.map((p, i) =>
+        p.op === "eq" ? (
+          <span key={i}>{p.text}</span>
+        ) : p.op === "ins" ? (
+          <ins key={i} className="rounded-sm bg-emerald-100 no-underline dark:bg-emerald-900/60">{p.text}</ins>
+        ) : (
+          <del key={i} className="rounded-sm bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300">{p.text}</del>
+        ),
+      )}
+    </>
+  );
+}
+
+function UtteranceRow({ u, twoPass, showDiff }: { u: Utterance; twoPass: boolean; showDiff: boolean }) {
+  const badge = STAGE_BADGE[u.stage];
+  const limit = u.stage === "clean" ? CLEAN_LIMIT_SEC : FAST_LIMIT_SEC;
+  const slow = u.latencySec !== undefined && u.latencySec > limit;
+  const changed = u.before !== undefined && u.before !== u.text;
+  return (
+    <li className="grid grid-cols-[3rem_2.5rem_1fr_4.5rem] items-baseline gap-2 border-b border-zinc-100 py-1.5 last:border-0 dark:border-zinc-900">
+      <span className="font-mono text-xs tabular-nums text-zinc-400">{u.startSec !== undefined ? mmss(u.startSec) : ""}</span>
+      {twoPass ? (
+        <span className={`justify-self-start rounded px-1 text-[11px] leading-5 ${badge.className}`}>{badge.label}</span>
+      ) : (
+        <span />
+      )}
+      <span className={STAGE_CLASS[u.stage]}>
+        {showDiff && changed ? <DiffText before={u.before!} after={u.text} /> : u.text}
+      </span>
+      <span
+        className={`text-right font-mono text-xs tabular-nums ${slow ? "text-red-600 dark:text-red-400" : "text-zinc-400"}`}
+        title={
+          u.stage === "clean"
+            ? `清書の区切りが決まってから結果が出るまで（基準 ${CLEAN_LIMIT_SEC} 秒）`
+            : `話し終わりから速報が出るまで（基準 ${FAST_LIMIT_SEC} 秒）`
+        }
+      >
+        {u.stage !== "partial" && u.latencySec !== undefined ? `${u.latencySec.toFixed(2)}s` : ""}
+      </span>
+    </li>
+  );
+}
 
 /** 音声の取り込み。tab は Chrome / Edge のタブ共有（「タブの音声も共有」をオンにする必要がある）。 */
 async function captureAudio(source: Source): Promise<MediaStream> {
@@ -96,6 +156,14 @@ export default function LiveTranscriber() {
   const [compareMode, setCompareMode] = useState(false);
   const [compare, setCompare] = useState<CompareState | null>(null);
   const [view, setView] = useState<"transcript" | "compare">("transcript");
+  const [stats, setStats] = useState<SessionStats>(EMPTY_STATS);
+  const [showDiff, setShowDiff] = useState(true);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [endedAt, setEndedAt] = useState<number | null>(null);
+  const [now, setNow] = useState(0);
+
+  // 清書の差分と書き換え量を出すため、確定した速報の文字を id ごとに控えておく（画面には出さない）
+  const fastTextRef = useRef(new Map<number, string>());
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<Audio | null>(null);
@@ -116,6 +184,13 @@ export default function LiveTranscriber() {
     a?.stream.getTracks().forEach((t) => t.stop());
     void a?.ctx.close();
   }
+
+  // 経過時間の表示を 1 秒ごとに進める（録音中だけ）
+  useEffect(() => {
+    if (startedAt === null || endedAt !== null) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [startedAt, endedAt]);
 
   function teardown() {
     releaseAudio();
@@ -140,12 +215,29 @@ export default function LiveTranscriber() {
 
   /** 清書で、対応する速報をまとめて置き換える。 */
   function applyClean(m: Extract<ServerMessage, { type: "clean" }>) {
+    const before = m.replaces.map((id) => fastTextRef.current.get(id) ?? "").join("");
+    m.replaces.forEach((id) => fastTextRef.current.delete(id));
+    if (m.text) {
+      const chars = normalizeForCer(m.text).length;
+      const edits = Math.round((cer(m.text, before) ?? 0) * chars);
+      setStats((s) => ({
+        ...s,
+        cleanLatencies: [...s.cleanLatencies, m.latencySec],
+        cleans: s.cleans + 1,
+        rewritten: s.rewritten + (edits > 0 ? 1 : 0),
+        rewriteEdits: s.rewriteEdits + edits,
+        cleanChars: s.cleanChars + chars,
+      }));
+    }
     const replaced = new Set(m.replaces.map((id) => `f${id}`));
     setUtterances((prev) => {
       const first = prev.findIndex((u) => replaced.has(u.key));
       const rest = prev.filter((u) => !replaced.has(u.key));
       if (!m.text) return rest;
-      const next: Utterance = { key: `c${m.id}`, text: m.text, stage: "clean", startSec: m.startSec, latencySec: m.latencySec };
+      const next: Utterance = {
+        key: `c${m.id}`, text: m.text, stage: "clean", startSec: m.startSec, latencySec: m.latencySec,
+        before: m.replaces.length ? before : undefined,
+      };
       // 置き換えた速報の位置に入れる。対応する速報がなければ、開始時刻の順に入れる
       const at = first !== -1
         ? prev.slice(0, first).filter((u) => !replaced.has(u.key)).length
@@ -164,6 +256,8 @@ export default function LiveTranscriber() {
         setModels(m.models);
         setTwoPass(m.twoPass === true);
         setStatus("recording");
+        setStartedAt(Date.now());
+        setNow(Date.now());
         break;
       case "vad":
         setSpeaking(m.speaking);
@@ -172,6 +266,10 @@ export default function LiveTranscriber() {
         upsertFast(m.id, m.text, "partial");
         break;
       case "final":
+        if (m.text) {
+          fastTextRef.current.set(m.id, m.text);
+          setStats((s) => ({ ...s, fastLatencies: [...s.fastLatencies, m.latencySec] }));
+        }
         upsertFast(m.id, m.text, "fast", m.startSec, m.latencySec);
         break;
       case "clean":
@@ -215,6 +313,10 @@ export default function LiveTranscriber() {
     setTopic(null);
     setCompare(null);
     setView("transcript");
+    setStats(EMPTY_STATS);
+    setStartedAt(null);
+    setEndedAt(null);
+    fastTextRef.current.clear();
     try {
       const stream = await captureAudio(src);
       const ctx = new AudioContext();
@@ -240,6 +342,7 @@ export default function LiveTranscriber() {
         setStatus("error");
       };
       ws.onclose = () => {
+        setEndedAt((t) => t ?? Date.now());
         teardown();
         setSpeaking(false);
         setStatus((s) => (s === "error" ? s : "idle"));
@@ -258,6 +361,7 @@ export default function LiveTranscriber() {
   function stop() {
     // 音声の取り込みは即座に止め、確定待ちの発話とまとめの最終更新を受け取ってから接続が閉じる
     releaseAudio();
+    setEndedAt(Date.now());
     const ws = wsRef.current;
     if (ws?.readyState === WebSocket.OPEN) {
       setStatus("stopping");
@@ -268,9 +372,11 @@ export default function LiveTranscriber() {
   }
 
   const running = status === "connecting" || status === "recording" || status === "stopping";
+  const elapsedSec = startedAt === null ? 0 : Math.max(0, ((endedAt ?? now) - startedAt) / 1000);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      {/* 操作部 */}
       <div className="flex shrink-0 flex-wrap items-center gap-3">
         {running ? (
           <button
@@ -296,7 +402,7 @@ export default function LiveTranscriber() {
               title="セッションの間だけ音声をメモリに保持し、停止後に時間をかけた文字起こしと並べて比べます（ディスクには保存しません。上限20分）"
             >
               <input type="checkbox" checked={compareMode} onChange={(e) => setCompareMode(e.target.checked)} />
-              比較モード（検証用）
+              比較モード
             </label>
           </>
         )}
@@ -316,18 +422,12 @@ export default function LiveTranscriber() {
           {status === "idle" && "停止中"}
           {status === "error" && "エラー"}
         </span>
-      </div>
-
-      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-500">
-        <span>
-          {twoPass && "薄い文字は速報で、数秒後に清書（区切り直して起こし直した結果）に置き換わります。"}
-          音声は保存されません（すべてローカルで処理）。タブの音声は Chrome / Edge で、共有時に「タブの音声も共有」をオンにしてください。
-        </span>
-        <span className="ml-auto flex flex-wrap gap-x-3">
+        <span className="ml-auto flex flex-wrap gap-x-3 text-xs text-zinc-500">
           {models ? (
             <>
-              <span title={models.llm ?? undefined}>LLM: {models.llm ? shortName(models.llm) : "なし"}</span>
               <span title={models.asr}>文字起こし: {shortName(models.asr)}</span>
+              <span>{twoPass ? "2段構え: オン" : "2段構え: オフ"}</span>
+              <span title={models.llm ?? undefined}>LLM: {models.llm ? shortName(models.llm) : "なし"}</span>
             </>
           ) : (
             <span>モデル: 開始後に表示</span>
@@ -339,94 +439,115 @@ export default function LiveTranscriber() {
         <p className="shrink-0 rounded bg-red-50 p-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>
       )}
 
-      {/* 何について話しているか（常に表示。LLM が一定量の発話ごとに更新する） */}
-      <section className="flex max-h-[40%] shrink-0 flex-col gap-2 overflow-y-auto rounded border border-sky-200 bg-sky-50/50 p-3 dark:border-sky-900 dark:bg-sky-950/30">
-        {topic ? (
-          <>
+      <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        {/* 左：文字起こし（または比較結果） */}
+        <div className="flex min-h-0 flex-col gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 text-sm">
+            {compare ? (
+              <div className="flex gap-1" role="tablist">
+                {(["transcript", "compare"] as const).map((v) => (
+                  <button
+                    key={v}
+                    role="tab"
+                    aria-selected={view === v}
+                    className={`rounded px-3 py-1 ${view === v ? "bg-zinc-800 text-white dark:bg-zinc-200 dark:text-black" : "border border-zinc-300 dark:border-zinc-700"}`}
+                    onClick={() => setView(v)}
+                  >
+                    {v === "transcript" ? "文字起こし" : "比較結果"}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <h2 className="font-semibold">文字起こし</h2>
+            )}
+            {view === "transcript" && twoPass && (
+              <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-zinc-500">
+                <span>
+                  <span className="text-zinc-400">薄い文字</span>＝速報（数秒後に清書へ置き換え）
+                </span>
+                <label className="flex items-center gap-1">
+                  <input type="checkbox" checked={showDiff} onChange={(e) => setShowDiff(e.target.checked)} />
+                  清書で直した文字を表示（
+                  <del className="rounded-sm bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300">消えた</del>
+                  <ins className="rounded-sm bg-emerald-100 no-underline dark:bg-emerald-900/60">加わった</ins>）
+                </label>
+              </div>
+            )}
+          </div>
+
+          {compare && view === "compare" ? (
+            <CompareView state={compare} />
+          ) : (
+            /* 新しい発話を上に表示する（降順）。スクロールはこの一覧の中だけで起き、上部の操作部は常に見える */
+            <ol className="min-h-0 flex-1 overflow-y-auto rounded border border-zinc-200 px-3 py-1 dark:border-zinc-800">
+              {utterances.length === 0 && <li className="py-2 text-sm text-zinc-400">ここに文字起こしが表示されます</li>}
+              {utterances.toReversed().map((u) => (
+                <UtteranceRow key={u.key} u={u} twoPass={twoPass} showDiff={showDiff} />
+              ))}
+            </ol>
+          )}
+        </div>
+
+        {/* 右：検証の数値と、何について話しているか */}
+        <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+          <MetricsPanel stats={stats} elapsedSec={elapsedSec} twoPass={twoPass || !models} />
+
+          {/* 何について話しているか（LLM が一定量の発話ごとに更新する） */}
+          <section className="flex flex-col gap-2 rounded border border-sky-200 bg-sky-50/50 p-3 dark:border-sky-900 dark:bg-sky-950/30">
             <div className="flex items-baseline gap-2">
-              <h2 className="text-lg font-semibold">{topic.title}</h2>
-              <span
-                className="ml-auto shrink-0 text-xs text-zinc-500"
-                title={`${topic.utterances} 発話をもとに更新 / 更新にかかった時間 ${(topic.latencyMs / 1000).toFixed(1)}秒`}
-              >
-                {mmss(topic.atSec)} 時点
-              </span>
+              <h2 className="font-semibold">話題</h2>
+              {topic && (
+                <span
+                  className="ml-auto shrink-0 text-xs text-zinc-500"
+                  title={`${topic.utterances} 発話をもとに更新 / 更新にかかった時間 ${(topic.latencyMs / 1000).toFixed(1)}秒`}
+                >
+                  {mmss(topic.atSec)} 時点
+                </span>
+              )}
             </div>
-            {topic.current && (
-              <p className="text-sm">
-                <span className="mr-1 text-xs text-zinc-500">いまの話題</span>
-                {topic.current}
+            {topic ? (
+              <>
+                <p className="font-medium">{topic.title}</p>
+                {topic.current && (
+                  <p className="text-sm">
+                    <span className="mr-1 text-xs text-zinc-500">いまの話題</span>
+                    {topic.current}
+                  </p>
+                )}
+                {topic.summary && <p className="text-sm text-zinc-700 dark:text-zinc-300">{topic.summary}</p>}
+                {topic.keywords.length > 0 && (
+                  <ul className="flex flex-wrap gap-1">
+                    {topic.keywords.map((k) => (
+                      <li key={k} className="rounded bg-white px-1.5 py-0.5 text-xs text-sky-800 dark:bg-zinc-900 dark:text-sky-300">
+                        {k}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {topic.history.length > 1 && (
+                  <ol className="flex flex-col gap-0.5 text-xs text-zinc-500">
+                    <span>話題の流れ</span>
+                    {topic.history.map((h, i) => (
+                      <li key={`${h.atSec}-${i}`}>
+                        <span className="mr-1 font-mono tabular-nums">{mmss(h.atSec)}</span>
+                        {h.current}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </>
+            ) : (
+              <p className="text-sm text-zinc-500">
+                {running ? "聞き取った内容がたまると表示します…" : "何について話しているかをここに表示します"}
               </p>
             )}
-            {topic.summary && <p className="text-sm text-zinc-700 dark:text-zinc-300">{topic.summary}</p>}
-            {topic.keywords.length > 0 && (
-              <ul className="flex flex-wrap gap-1">
-                {topic.keywords.map((k) => (
-                  <li key={k} className="rounded bg-white px-1.5 py-0.5 text-xs text-sky-800 dark:bg-zinc-900 dark:text-sky-300">
-                    {k}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {topic.history.length > 1 && (
-              <ol className="flex flex-wrap items-center gap-x-1 text-xs text-zinc-500">
-                <span className="mr-1">話題の流れ</span>
-                {topic.history.map((h, i) => (
-                  <li key={`${h.atSec}-${i}`} className="flex items-center gap-1">
-                    {i > 0 && <span aria-hidden>→</span>}
-                    <span>
-                      {mmss(h.atSec)} {h.current}
-                    </span>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </>
-        ) : (
-          <p className="text-sm text-zinc-500">
-            {running ? "聞き取った内容がたまると、何について話しているかをここに表示します…" : "何について話しているかをここに表示します"}
+          </section>
+
+          <p className="text-[11px] leading-relaxed text-zinc-500">
+            音声は保存されません（すべてローカルで処理）。タブの音声は Chrome / Edge で、共有時に「タブの音声も共有」をオンにしてください。
           </p>
-        )}
-      </section>
-
-      {compare && (
-        <div className="flex shrink-0 gap-1 text-sm" role="tablist">
-          {(["transcript", "compare"] as const).map((v) => (
-            <button
-              key={v}
-              role="tab"
-              aria-selected={view === v}
-              className={`rounded px-3 py-1 ${view === v ? "bg-zinc-800 text-white dark:bg-zinc-200 dark:text-black" : "border border-zinc-300 dark:border-zinc-700"}`}
-              onClick={() => setView(v)}
-            >
-              {v === "transcript" ? "文字起こし" : "比較結果"}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {compare && view === "compare" ? (
-        <CompareView state={compare} />
-      ) : (
-      /* 新しい発話を上に表示する（降順）。スクロールはこの一覧の中だけで起き、上部の操作部は常に見える */
-      <ol className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto rounded border border-zinc-200 p-3 dark:border-zinc-800">
-        {utterances.length === 0 && <li className="text-sm text-zinc-400">ここに文字起こしが表示されます</li>}
-        {utterances.toReversed().map((u) => (
-          <li key={u.key} className={STAGE_CLASS[u.stage]}>
-            {u.text}
-            {u.stage !== "partial" && u.latencySec !== undefined && (
-              <span
-                className="ml-2 text-xs text-zinc-400"
-                title={u.stage === "clean" ? "清書の区切りが決まってから結果が出るまで" : "文字起こしにかかった時間"}
-              >
-                {twoPass && (u.stage === "clean" ? "清書 " : "速報 ")}
-                {u.latencySec.toFixed(2)}s
-              </span>
-            )}
-          </li>
-        ))}
-      </ol>
-      )}
+        </aside>
+      </div>
     </div>
   );
 }
