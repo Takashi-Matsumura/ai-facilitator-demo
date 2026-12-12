@@ -1,0 +1,68 @@
+{
+ "set": "fleurs-dev",
+ "tag": "s3-oracle-whisper-large-v3-turbo",
+ "pipeline": "oracle",
+ "config": {
+  "model": "mlx-community/whisper-large-v3-turbo",
+  "min_silence_ms": 500,
+  "preroll_sec": 0.3,
+  "max_segment_sec": 20.0,
+  "min_segment_sec": 0.4,
+  "partial_every_sec": 1.0,
+  "partials": true,
+  "vad_threshold": 0.5,
+  "prompt_prev_chars": 0,
+  "fallback": false,
+  "fallback_partials": true,
+  "loop_cut": true,
+  "clean_min_silence_ms": 0,
+  "clean_max_segment_sec": 25.0,
+  "clean_model": "",
+  "clean_schedule": "fifo",
+  "clean_max_wait_sec": 6.0,
+  "trim_hallu": true
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "python": "3.13.12",
+  "mlx_whisper": "0.4.3",
+  "silero_vad": "6.3",
+  "git": "a517358+dirty"
+ },
+ "streams": 2,
+ "audioMin": 10.1,
+ "total": {
+  "refLen": 2201,
+  "sub": 67,
+  "del": 21,
+  "ins": 8,
+  "cer": 0.0436
+ },
+ "rtf": 0.04,
+ "latency": null,
+ "fast": null,
+ "wallSec": 24.7,
+ "perStream": [
+  {
+   "id": "fleurs-dev-00",
+   "sec": 303.2,
+   "refLen": 1146,
+   "sub": 36,
+   "del": 9,
+   "ins": 4,
+   "cer": 0.0428,
+   "computeSec": 12.13
+  },
+  {
+   "id": "fleurs-dev-01",
+   "sec": 300.6,
+   "refLen": 1055,
+   "sub": 31,
+   "del": 12,
+   "ins": 4,
+   "cer": 0.0445,
+   "computeSec": 12.06
+  }
+ ]
+}

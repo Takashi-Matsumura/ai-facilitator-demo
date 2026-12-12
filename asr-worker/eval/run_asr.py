@@ -73,6 +73,8 @@ def main():
     streams = manifest["streams"][: args.limit or None]
 
     warmup(args.model)
+    if cfg.clean_model:
+        warmup(cfg.clean_model)
     total = EditCounts()
     per, raw = [], []
     lat, first, audio_sec, compute_sec, forced = [], [], 0.0, 0.0, 0

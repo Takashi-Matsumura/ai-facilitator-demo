@@ -56,6 +56,7 @@ class RealtimeConfig:
     # 2 段構えの清書：この長さの無音で区切り直して起こす（0 なら清書なし）
     clean_min_silence_ms: int = 0
     clean_max_segment_sec: float = 25.0
+    clean_model: str = ""  # 清書のモデル（空なら model と同じ）
     # 清書をいつ実行するか。fifo: 区切れたらすぐ（速報と同じ列に並ぶ）
     #   idle: ワーカーが空いているときだけ / silence: ワーカーが空いていて、かつ速報側が発話中でないときだけ
     clean_schedule: str = "fifo"
@@ -111,14 +112,32 @@ def cut_loops(text: str) -> str:
 HALLU_PATTERN = re.compile(r"(ご視聴ありがとうございました|チャンネル登録(を)?よろしくお願いします)[。！!]*")
 
 
+_qwen_models: dict = {}
+
+
+def _qwen3_asr(audio: np.ndarray, model: str) -> str:
+    """Qwen3-ASR（mlx-audio）。initial_prompt と再試行には対応しない（温度 0 の 1 回のみ）。"""
+    if model not in _qwen_models:
+        from mlx_audio.stt.utils import load as load_stt
+        _qwen_models[model] = load_stt(model)
+    return _qwen_models[model].generate(audio, language="ja", temperature=0.0).text
+
+
+def is_whisper(model: str) -> bool:
+    return "qwen3-asr" not in model.lower()
+
+
 def whisper_segment(audio: np.ndarray, model: str, prompt: str | None,
                     fallback: bool = False, trim_hallu: bool = False, loop_cut: bool = False) -> str:
-    """既定値は server.py の transcribe() と同じ設定。"""
-    r = mlx_whisper.transcribe(
-        audio, path_or_hf_repo=model, language="ja", temperature=FALLBACK_TEMPS if fallback else 0.0,
-        condition_on_previous_text=False, initial_prompt=prompt, verbose=None,
-    )
-    text = r["text"].strip()
+    """既定値は server.py の transcribe() と同じ設定。名前に反してモデルが Qwen3-ASR なら mlx-audio で起こす。"""
+    if is_whisper(model):
+        r = mlx_whisper.transcribe(
+            audio, path_or_hf_repo=model, language="ja", temperature=FALLBACK_TEMPS if fallback else 0.0,
+            condition_on_previous_text=False, initial_prompt=prompt, verbose=None,
+        )
+        text = r["text"].strip()
+    else:
+        text = _qwen3_asr(audio, model).strip()
     if loop_cut:
         text = cut_loops(text)
     if trim_hallu:
@@ -224,8 +243,8 @@ def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
         _, a, start, speech_end, forced = ev
         if len(a) < cfg.min_segment_sec * SR:
             return
-        done, dur, text = w.run(now, whisper_segment, a, cfg.model, None, cfg.fallback, cfg.trim_hallu,
-                                cfg.loop_cut)
+        done, dur, text = w.run(now, whisper_segment, a, cfg.clean_model or cfg.model, None, cfg.fallback,
+                                cfg.trim_hallu, cfg.loop_cut)
         csegs.append(Segment(start, speech_end, detected, done, None, text, forced, dur))
 
     def pump_clean(now: float):

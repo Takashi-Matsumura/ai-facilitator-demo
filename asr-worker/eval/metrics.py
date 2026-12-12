@@ -10,9 +10,15 @@ from __future__ import annotations
 import unicodedata
 from dataclasses import dataclass
 
+KANJI_DIGITS = str.maketrans("〇一二三四五六七八九", "0123456789")
 
-def normalize(s: str) -> str:
+
+def normalize(s: str, lenient: bool = False) -> str:
+    """lenient=True なら漢数字の「〇〜九」を算用数字にそろえる（正解・結果の両方に同じ変換をかける）。
+    「十・百・千」を含む位取りの表記（「二十」→「20」）は扱わない。"""
     s = unicodedata.normalize("NFKC", s)
+    if lenient:
+        s = s.translate(KANJI_DIGITS)
     return "".join(c for c in s if not c.isspace() and unicodedata.category(c)[0] not in ("P", "S"))
 
 
@@ -40,9 +46,9 @@ class EditCounts:
                 "cer": None if c is None else round(c, 4)}
 
 
-def edit_counts(reference: str, hypothesis: str) -> EditCounts:
+def edit_counts(reference: str, hypothesis: str, lenient: bool = False) -> EditCounts:
     """編集距離を置換・脱落・挿入に分解して数える（O(n·m)、数千文字×数千文字まで想定）。"""
-    r, h = normalize(reference), normalize(hypothesis)
+    r, h = normalize(reference, lenient), normalize(hypothesis, lenient)
     n, m = len(r), len(h)
     # 各セルに (距離, 置換, 脱落, 挿入) を持つ。同距離なら置換を優先して数え方を安定させる
     prev = [(j, 0, 0, j) for j in range(m + 1)]

@@ -1,0 +1,109 @@
+{
+ "set": "reazon-dev",
+ "tag": "s3-clean-qwen17",
+ "pipeline": "realtime",
+ "config": {
+  "model": "mlx-community/whisper-large-v3-turbo",
+  "min_silence_ms": 300,
+  "preroll_sec": 0.3,
+  "max_segment_sec": 20.0,
+  "min_segment_sec": 0.4,
+  "partial_every_sec": 2.0,
+  "partials": true,
+  "vad_threshold": 0.5,
+  "prompt_prev_chars": 0,
+  "fallback": false,
+  "fallback_partials": true,
+  "loop_cut": true,
+  "clean_min_silence_ms": 1200,
+  "clean_max_segment_sec": 25.0,
+  "clean_model": "mlx-community/Qwen3-ASR-1.7B-bf16",
+  "clean_schedule": "silence",
+  "clean_max_wait_sec": 6.0,
+  "trim_hallu": true
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "python": "3.13.12",
+  "mlx_whisper": "0.4.3",
+  "silero_vad": "6.3",
+  "git": "a517358+dirty"
+ },
+ "streams": 4,
+ "audioMin": 20.2,
+ "total": {
+  "refLen": 4607,
+  "sub": 369,
+  "del": 167,
+  "ins": 790,
+  "cer": 0.2878
+ },
+ "rtf": 0.508,
+ "latency": {
+  "segments": 107,
+  "forcedSplits": 12,
+  "p50": 2.959,
+  "p90": 8.612,
+  "max": 10.896,
+  "within1.5s": 0.0,
+  "within10s": 0.972,
+  "firstTextP50": null
+ },
+ "fast": {
+  "total": {
+   "refLen": 4607,
+   "sub": 239,
+   "del": 154,
+   "ins": 623,
+   "cer": 0.2205
+  },
+  "p50": 1.056,
+  "p90": 1.851,
+  "within1.5s": 0.802,
+  "firstTextP50": 2.597
+ },
+ "wallSec": 627.0,
+ "perStream": [
+  {
+   "id": "reazon-dev-00",
+   "sec": 303.3,
+   "refLen": 1202,
+   "sub": 121,
+   "del": 69,
+   "ins": 153,
+   "cer": 0.2854,
+   "computeSec": 162.2
+  },
+  {
+   "id": "reazon-dev-01",
+   "sec": 301.6,
+   "refLen": 1061,
+   "sub": 98,
+   "del": 38,
+   "ins": 222,
+   "cer": 0.3374,
+   "computeSec": 148.97
+  },
+  {
+   "id": "reazon-dev-02",
+   "sec": 306.7,
+   "refLen": 1263,
+   "sub": 82,
+   "del": 36,
+   "ins": 218,
+   "cer": 0.266,
+   "computeSec": 159.9
+  },
+  {
+   "id": "reazon-dev-03",
+   "sec": 302.6,
+   "refLen": 1081,
+   "sub": 68,
+   "del": 24,
+   "ins": 197,
+   "cer": 0.2673,
+   "computeSec": 145.8
+  }
+ ]
+}
