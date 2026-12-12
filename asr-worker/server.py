@@ -10,14 +10,22 @@ Silero VAD で発話区間を切り出して mlx-whisper (large-v3-turbo) で文
 プロトコル:
   client -> server: 最初に JSON テキスト {"type":"config","agenda":"..."}、以降はバイナリ (float32 PCM)
   server -> client: JSON テキスト
-    {"type":"ready"}
+    {"type":"ready","twoPass":bool,...}
     {"type":"vad","speaking":true|false}
     {"type":"partial","id":n,"text":"..."}
-    {"type":"final","id":n,"text":"...","audioSec":x,"latencySec":y}
+    {"type":"final","id":n,"text":"...","startSec":t,"audioSec":x,"latencySec":y}   ※速報
+    {"type":"clean","id":m,"replaces":[n,...],"text":"...","startSec":t,"audioSec":x,"latencySec":y}
+     ※清書（2 段構えが有効なとき）。replaces の速報を、この清書 1 件で置き換える。
+       id は速報とは別の連番。latencySec は清書の区切りが決まってから結果が出るまでの秒数
     {"type":"label","id":n,"label":"topic|chat|progress|backchannel","kind":...,"agenda":i,
      "score":s,"stage":"A|B|C","latencyMs":z}   ※議題が入力されているときのみ
     {"type":"topic","title":"...","current":"...","summary":"...","keywords":[...],
      "history":[{"atSec":x,"current":"..."}],"atSec":x,"utterances":n,"latencyMs":z}
+    比較モード（config.compare=true）のとき、停止後に:
+    {"type":"compare_start","audioSec":x,"truncated":bool,"realtime":"...","configs":[{"key","name","model"}]}
+    {"type":"compare_result","key":"...","name":"...","model":"...","text":"...","elapsedSec":x}
+     （失敗時は "error":"..."）
+    {"type":"compare_done"}
     {"type":"error","message":"..."}
 """
 
@@ -41,6 +49,7 @@ from silero_vad import VADIterator, load_silero_vad  # noqa: E402
 
 from relevance import EMBED_MODEL, LLM_MODEL, Models, RelevanceClassifier  # noqa: E402
 from topic import TopicTracker  # noqa: E402
+import compare  # noqa: E402
 
 log = logging.getLogger("asr-worker")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -48,10 +57,17 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 SR = 16000
 VAD_CHUNK = 512  # Silero VAD が受け付ける 16kHz のチャンク長（32ms）
 PREROLL_SEC = 0.3  # 発話開始の判定前の音声も含める
-MIN_SILENCE_MS = 500  # この長さ無音が続いたら発話の終わりとみなす
+# 値は検証（eval/、docs/asr-eval-report.md）で選んだもの
+MIN_SILENCE_MS = int(os.environ.get("FAST_MIN_SILENCE_MS", "300"))  # 速報：この長さ無音が続いたら区切る
 MAX_SEGMENT_SEC = 20.0  # Whisper の 30 秒窓に収めるため、長い発話は強制的に区切る
 MIN_SEGMENT_SEC = 0.4  # これより短い区間は文字起こししない（咳・物音対策）
-PARTIAL_EVERY_SEC = 1.0
+PARTIAL_EVERY_SEC = float(os.environ.get("PARTIAL_EVERY_SEC", "2.0"))
+# 2 段構えの清書：長めの無音で区切り直して起こし、速報を置き換える
+TWO_PASS = os.environ.get("TWO_PASS", "1") != "0"
+CLEAN_MIN_SILENCE_MS = 1200
+CLEAN_MAX_SEGMENT_SEC = 25.0
+# 清書は速報が発話中でなく推論も空いているときに回す。ただし区切れてからこれだけ待ったら回す
+CLEAN_MAX_WAIT_SEC = 6.0
 MAX_FRAME_BYTES = 64 * 1024
 MAX_AGENDA_CHARS = 1000
 MAX_AGENDA_ITEMS = 20
@@ -61,6 +77,8 @@ RELEVANCE_ENABLED = os.environ.get("RELEVANCE", "1") != "0"
 RELEVANCE_MODE = os.environ.get("RELEVANCE_MODE", "abc")
 RELEVANCE_HI = float(os.environ.get("RELEVANCE_HI", "0.83"))
 RELEVANCE_LO = float(os.environ.get("RELEVANCE_LO", "0.79"))
+# 比較モードでメモリに保持する音声の上限（16kHz float32 で 20 分 ≒ 77MB）
+MAX_COMPARE_SEC = 20 * 60
 # 「何について話しているか」の更新
 TOPIC_ENABLED = os.environ.get("TOPIC", "1") != "0"
 
@@ -80,9 +98,23 @@ HALLUCINATIONS = {
     "おやすみなさい",
 }
 
+# 文中・文末に紛れた定型の幻覚も取り除く
+HALLU_PATTERN = re.compile(r"(ご視聴ありがとうございました|チャンネル登録(を)?よろしくお願いします)[。！!]*")
+# 同じ語句が 3 回以上・計 10 文字以上続いたら 1 回に縮める。「ははは」のような短い繰り返しは残す
+LOOP_PATTERN = re.compile(r"(.{1,30}?)\1{2,}", re.DOTALL)
+LOOP_MIN_CHARS = 10
+
 # mlx の推論は 1 本のスレッドに直列化する（同時実行させない）
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
 vad_model = load_silero_vad()
+# Silero VAD は内部状態を持つので、清書の区切りには別のインスタンスを使う
+clean_vad_model = load_silero_vad() if TWO_PASS else None
+
+
+def cleanup(text: str) -> str:
+    text = LOOP_PATTERN.sub(lambda m: m.group(1) if len(m.group(0)) >= LOOP_MIN_CHARS else m.group(0), text)
+    text = HALLU_PATTERN.sub("", text).strip()
+    return "" if text in HALLUCINATIONS else text
 session_lock = asyncio.Lock()
 
 
@@ -96,8 +128,7 @@ def transcribe(audio: np.ndarray, prompt: str | None) -> str:
         initial_prompt=prompt,
         verbose=None,
     )
-    text = r["text"].strip()
-    return "" if text in HALLUCINATIONS else text
+    return cleanup(r["text"].strip())
 
 
 llm_models: Models | None = None
@@ -142,8 +173,14 @@ app = FastAPI(lifespan=lifespan)
 
 
 class Session:
-    def __init__(self, ws: WebSocket, agenda: list[str]):
+    def __init__(self, ws: WebSocket, agenda: list[str], compare_mode: bool = False):
         self.ws = ws
+        # 比較モード（検証用）：セッションの間だけ音声全体をメモリに保持する。ディスクには書かない
+        self.compare_buf: list[np.ndarray] | None = [] if compare_mode else None
+        self.compare_samples = 0
+        self.compare_truncated = False
+        # 画面に残る確定文（2 段構えなら清書、そうでなければ速報）。(id, 音声上の時刻, テキスト)
+        self.finals: list[tuple[int, float, str]] = []
         # 議題を文字起こしのヒント（initial_prompt）として渡す
         self.prompt = ("議題：" + "、".join(agenda) + "。") if agenda else None
         self.classifier = (
@@ -153,16 +190,32 @@ class Session:
         self.topic = TopicTracker(llm_models) if TOPIC_ENABLED and llm_models is not None else None
         self.topic_busy = False
         self.samples_fed = 0  # 受け取った音声の長さ（音声上の現在時刻の算出用）
+        self.vad_pos = 0  # VAD に通し終えた音声の長さ（サンプル数）
         self.vad = VADIterator(vad_model, sampling_rate=SR, min_silence_duration_ms=MIN_SILENCE_MS)
         self.pending = np.zeros(0, dtype=np.float32)  # VAD チャンクに満たない端数
         self.preroll: list[np.ndarray] = []
         self.segment: list[np.ndarray] | None = None  # 発話中のみ list
         self.seg_samples = 0
+        self.seg_start = 0  # 速報の区間の開始（サンプル）
         self.last_partial_at = 0
         self.next_id = 0
         self.partial_busy = False
         self.loop = asyncio.get_running_loop()
         self.tasks: set[asyncio.Task] = set()
+        self.inflight = 0  # 推論スレッドに投入済みで、まだ終わっていない処理の数
+
+        # 2 段構えの清書。速報とは別の VAD で、長めの無音で区切る
+        self.cvad = (VADIterator(clean_vad_model, sampling_rate=SR, min_silence_duration_ms=CLEAN_MIN_SILENCE_MS)
+                     if TWO_PASS else None)
+        self.cpreroll: list[np.ndarray] = []
+        self.cseg: list[np.ndarray] | None = None
+        self.cseg_samples = 0
+        self.cseg_start = 0
+        # 区切れたが、まだ推論に回していない清書の区間：(区切れた時刻, 開始, 終わり, 音声)
+        self.clean_queue: list[tuple[float, int, int, np.ndarray]] = []
+        self.next_clean_id = 0
+        # まだ清書に置き換えられていない速報の区間：(id, 開始, 終わり)
+        self.fast_segs: list[tuple[int, int, int]] = []
 
     async def send(self, msg: dict):
         try:
@@ -175,12 +228,35 @@ class Session:
         self.tasks.add(t)
         t.add_done_callback(self.tasks.discard)
 
+    def infer(self, fn, *args) -> asyncio.Future:
+        """推論スレッドに今すぐ投入する（投入順に実行される）。終わったら清書を回せるか確かめる。"""
+        self.inflight += 1
+        fut = self.loop.run_in_executor(executor, fn, *args)
+        fut.add_done_callback(self._infer_done)
+        return fut
+
+    def _infer_done(self, _fut):
+        self.inflight -= 1
+        self.pump_clean()
+
     async def feed(self, samples: np.ndarray):
         self.samples_fed += len(samples)
+        if self.compare_buf is not None:
+            room = int(MAX_COMPARE_SEC * SR) - self.compare_samples
+            if room > 0:
+                kept = samples[:room]
+                self.compare_buf.append(kept)
+                self.compare_samples += len(kept)
+            if len(samples) > max(room, 0):
+                self.compare_truncated = True
         self.pending = np.concatenate([self.pending, samples])
         while len(self.pending) >= VAD_CHUNK:
             chunk, self.pending = self.pending[:VAD_CHUNK], self.pending[VAD_CHUNK:]
+            self.vad_pos += len(chunk)
             await self.on_chunk(chunk)
+            if self.cvad is not None:
+                self.on_clean_chunk(chunk)
+                self.pump_clean()
 
     async def on_chunk(self, chunk: np.ndarray):
         ev = self.vad(torch.from_numpy(chunk))
@@ -193,6 +269,7 @@ class Session:
             if ev and "start" in ev:
                 self.segment = list(self.preroll)
                 self.seg_samples = sum(len(c) for c in self.segment)
+                self.seg_start = self.vad_pos - self.seg_samples
                 self.preroll = []
                 self.last_partial_at = 0
                 await self.send({"type": "vad", "speaking": True})
@@ -216,11 +293,11 @@ class Session:
             return
         self.partial_busy = True
         seg_id = self.next_id
-        audio = np.concatenate(self.segment)
+        fut = self.infer(transcribe, np.concatenate(self.segment), self.prompt)
 
         async def run():
             try:
-                text = await self.loop.run_in_executor(executor, transcribe, audio, self.prompt)
+                text = await fut
                 # 既に確定済みの区間の途中結果は送らない
                 if text and seg_id == self.next_id:
                     await self.send({"type": "partial", "id": seg_id, "text": text})
@@ -233,35 +310,100 @@ class Session:
         audio = np.concatenate(self.segment)
         at_sec = self.samples_fed / SR  # 発話の終わりの、音声上の時刻
         seg_id = self.next_id
+        start_sec = round(self.seg_start / SR, 2)
+        self.fast_segs.append((seg_id, self.seg_start, self.vad_pos))
         self.next_id += 1
         self.segment = [] if speaking_after else None
         self.seg_samples = 0
+        self.seg_start = self.vad_pos
         self.last_partial_at = 0
 
         if len(audio) < MIN_SEGMENT_SEC * SR:
-            self.spawn(self.send({"type": "final", "id": seg_id, "text": "", "audioSec": len(audio) / SR, "latencySec": 0}))
+            self.spawn(self.send({"type": "final", "id": seg_id, "text": "", "startSec": start_sec,
+                                  "audioSec": len(audio) / SR, "latencySec": 0}))
             return
 
+        t0 = time.perf_counter()
+        fut = self.infer(transcribe, audio, self.prompt)
+
         async def run():
-            t0 = time.perf_counter()
-            text = await self.loop.run_in_executor(executor, transcribe, audio, self.prompt)
+            text = await fut
             await self.send({
-                "type": "final", "id": seg_id, "text": text,
+                "type": "final", "id": seg_id, "text": text, "startSec": start_sec,
                 "audioSec": round(len(audio) / SR, 2),
                 "latencySec": round(time.perf_counter() - t0, 3),
             })
             if text and self.classifier is not None:
                 # 推論スレッドは FIFO なので、判定も発話順に実行される（文脈の順序が保たれる）
-                j = await self.loop.run_in_executor(executor, self.classifier.classify, text)
+                j = await self.infer(self.classifier.classify, text)
                 await self.send({"type": "label", "id": seg_id, "label": j.label, "kind": j.kind,
                                  "agenda": j.agenda, "score": None if j.score is None else round(j.score, 3),
                                  "stage": j.stage, "latencyMs": j.latency_ms})
-            if text and self.topic is not None:
-                self.topic.add(text, at_sec)
-                self.maybe_update_topic()
+            if text and self.cvad is None:
+                self.on_final_text(seg_id, at_sec, text)
 
         self.spawn(run())
         # audio はこのクロージャが終わると参照が切れ、破棄される
+
+    def on_final_text(self, key: int, at_sec: float, text: str):
+        """画面に残る確定文を、比較モードとまとめの更新に渡す。"""
+        self.finals.append((key, at_sec, text))
+        if self.topic is not None:
+            self.topic.add(text, at_sec)
+            self.maybe_update_topic()
+
+    def on_clean_chunk(self, chunk: np.ndarray):
+        ev = self.cvad(torch.from_numpy(chunk))
+        if self.cseg is None:
+            self.cpreroll.append(chunk)
+            if len(self.cpreroll) > int(PREROLL_SEC * SR / VAD_CHUNK):
+                self.cpreroll.pop(0)
+            if ev and "start" in ev:
+                self.cseg = list(self.cpreroll)
+                self.cseg_samples = sum(len(c) for c in self.cseg)
+                self.cseg_start = self.vad_pos - self.cseg_samples
+                self.cpreroll = []
+            return
+        self.cseg.append(chunk)
+        self.cseg_samples += len(chunk)
+        if ev and "end" in ev:
+            self.cut_clean(speaking_after=False)
+        elif self.cseg_samples >= CLEAN_MAX_SEGMENT_SEC * SR:
+            self.cut_clean(speaking_after=True)
+
+    def cut_clean(self, speaking_after: bool):
+        audio = np.concatenate(self.cseg)
+        self.clean_queue.append((time.monotonic(), self.cseg_start, self.vad_pos, audio))
+        self.cseg = [] if speaking_after else None
+        self.cseg_samples = 0
+        self.cseg_start = self.vad_pos
+
+    def pump_clean(self, force: bool = False):
+        """清書は、速報が発話中でなく推論も空いているときに回す（速報を待たせない）。
+        区切れてから CLEAN_MAX_WAIT_SEC 待っても空かなければ、そのまま回す。"""
+        while self.clean_queue:
+            detected, start, end, audio = self.clean_queue[0]
+            idle = self.inflight == 0 and self.segment is None
+            if not (force or idle or time.monotonic() - detected >= CLEAN_MAX_WAIT_SEC):
+                return
+            self.clean_queue.pop(0)
+            clean_id = self.next_clean_id
+            self.next_clean_id += 1
+            fut = self.infer(transcribe, audio, None) if len(audio) >= MIN_SEGMENT_SEC * SR else None
+            self.spawn(self.run_clean(clean_id, fut, detected, start, end, len(audio)))
+
+    async def run_clean(self, clean_id: int, fut, detected: float, start: int, end: int, n_samples: int):
+        text = await fut if fut is not None else ""
+        # この清書の区間に中心がある速報を置き換える。速報は清書より先に推論に投入済みなので確定している
+        replaces = [i for i, s, e in self.fast_segs if (s + e) / 2 < end]
+        self.fast_segs = [x for x in self.fast_segs if x[0] not in replaces]
+        await self.send({
+            "type": "clean", "id": clean_id, "replaces": replaces, "text": text,
+            "startSec": round(start / SR, 2), "audioSec": round(n_samples / SR, 2),
+            "latencySec": round(time.monotonic() - detected, 3),
+        })
+        if text:
+            self.on_final_text(clean_id, end / SR, text)
 
     def maybe_update_topic(self, force: bool = False):
         # 更新中なら次の機会に回す（更新要求を溜めない）
@@ -270,11 +412,11 @@ class Session:
         if not (self.topic.should_update() or (force and self.topic.pending)):
             return
         self.topic_busy = True
-        batch = self.topic.take()
+        fut = self.infer(self.topic.update, self.topic.take())
 
         async def run():
             try:
-                res = await self.loop.run_in_executor(executor, self.topic.update, batch)
+                res = await fut
                 if res:
                     await self.send({"type": "topic", **res})
             finally:
@@ -285,6 +427,9 @@ class Session:
     async def close(self):
         if self.segment:
             self.finalize(speaking_after=False)
+        if self.cseg:
+            self.cut_clean(speaking_after=False)
+        self.pump_clean(force=True)
         while self.tasks:
             await asyncio.gather(*list(self.tasks), return_exceptions=True)
         # 停止時に、まだ反映していない発話でまとめを最終更新する
@@ -292,6 +437,46 @@ class Session:
         while self.tasks:
             await asyncio.gather(*list(self.tasks), return_exceptions=True)
         self.vad.reset_states()
+        if self.cvad is not None:
+            self.cvad.reset_states()
+        if self.compare_buf is not None:
+            await self.run_compare()
+
+    def discard_audio(self):
+        """切断時：未確定の音声と、清書待ち・比較モードで保持していた音声を捨てる。"""
+        self.segment = None
+        self.cseg = None
+        self.clean_queue.clear()
+        self.compare_buf = None
+
+    async def run_compare(self):
+        """保持した音声を時間をかけた設定で文字起こしし直し、リアルタイムの結果と並べて送る。"""
+        audio = np.concatenate(self.compare_buf) if self.compare_buf else np.zeros(0, dtype=np.float32)
+        self.compare_buf = None  # 以降は保持しない
+        audio_sec = len(audio) / SR
+        # 保持した範囲（上限で打ち切った場合はその時刻まで）に終わった発話だけを比べる
+        realtime = "\n".join(t for _, at, t in sorted(self.finals) if at <= audio_sec + 0.5)
+        await self.send({
+            "type": "compare_start", "audioSec": round(audio_sec, 1), "truncated": self.compare_truncated,
+            "realtime": realtime,
+            "configs": [{k: c[k] for k in ("key", "name", "model")} for c in compare.CONFIGS],
+        })
+        try:
+            if len(audio) >= MIN_SEGMENT_SEC * SR:
+                for c in compare.CONFIGS:
+                    msg = {"type": "compare_result", "key": c["key"], "name": c["name"], "model": c["model"]}
+                    try:
+                        r = await self.loop.run_in_executor(executor, compare.offline_transcribe, audio, c["model"])
+                        msg.update(r)
+                    except Exception as e:  # モデル未取得など。他の設定は続ける
+                        log.exception("compare failed: %s", c["model"])
+                        msg["error"] = f"{type(e).__name__}: {e}"
+                    await self.send(msg)
+        finally:
+            del audio  # 比較が終わったら音声を破棄する
+            # 清書で別モデルを読み込んだ場合に備え、リアルタイム用モデルを読み込み直しておく
+            await self.loop.run_in_executor(executor, transcribe, np.zeros(SR, dtype=np.float32), None)
+            await self.send({"type": "compare_done"})
 
 
 @app.websocket("/ws")
@@ -316,9 +501,10 @@ async def ws_endpoint(ws: WebSocket):
             if cfg.get("type") != "config":
                 raise ValueError("最初のメッセージは config である必要があります")
             agenda = parse_agenda(str(cfg.get("agenda") or "")[:MAX_AGENDA_CHARS])
-            session = Session(ws, agenda)
+            session = Session(ws, agenda, compare_mode=cfg.get("compare") is True)
             await session.send({
                 "type": "ready", "agenda": agenda, "relevance": session.classifier is not None,
+                "twoPass": TWO_PASS,
                 # 画面に表示する、このワーカーが使っているモデル（判定が無効なら null）
                 "models": {
                     "asr": MODEL_REPO,
@@ -326,7 +512,8 @@ async def ws_endpoint(ws: WebSocket):
                     "llm": LLM_MODEL if llm_models is not None else None,
                 },
             })
-            log.info("session started (agenda: %d items)", len(agenda))
+            log.info("session started (agenda: %d items, compare: %s, two-pass: %s)", len(agenda),
+                     session.compare_buf is not None, TWO_PASS)
 
             while True:
                 msg = await ws.receive()
@@ -345,7 +532,7 @@ async def ws_endpoint(ws: WebSocket):
             await ws.close()
         except WebSocketDisconnect:
             if session:
-                session.segment = None  # 切断時は未確定の音声を捨てる
+                session.discard_audio()
         except (ValueError, json.JSONDecodeError) as e:
             await ws.send_text(json.dumps({"type": "error", "message": str(e)}, ensure_ascii=False))
             await ws.close(code=1003)
