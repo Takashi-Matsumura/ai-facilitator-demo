@@ -1,0 +1,107 @@
+{
+ "set": "reazon-dev",
+ "tag": "s2-twopass-silence-p15",
+ "pipeline": "realtime",
+ "config": {
+  "model": "mlx-community/whisper-large-v3-turbo",
+  "min_silence_ms": 300,
+  "preroll_sec": 0.3,
+  "max_segment_sec": 20.0,
+  "min_segment_sec": 0.4,
+  "partial_every_sec": 1.5,
+  "partials": true,
+  "vad_threshold": 0.5,
+  "prompt_prev_chars": 0,
+  "fallback": false,
+  "fallback_partials": true,
+  "loop_cut": true,
+  "clean_min_silence_ms": 1200,
+  "clean_max_segment_sec": 25.0,
+  "clean_schedule": "silence",
+  "clean_max_wait_sec": 6.0,
+  "trim_hallu": true
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "python": "3.13.12",
+  "mlx_whisper": "0.4.3",
+  "silero_vad": "6.3",
+  "git": "dcfc9f6+dirty"
+ },
+ "streams": 4,
+ "audioMin": 20.2,
+ "total": {
+  "refLen": 4607,
+  "sub": 212,
+  "del": 187,
+  "ins": 379,
+  "cer": 0.1689
+ },
+ "rtf": 0.511,
+ "latency": {
+  "segments": 107,
+  "forcedSplits": 12,
+  "p50": 2.169,
+  "p90": 7.059,
+  "max": 10.644,
+  "within1.5s": 0.019,
+  "within10s": 0.991,
+  "firstTextP50": null
+ },
+ "fast": {
+  "total": {
+   "refLen": 4607,
+   "sub": 239,
+   "del": 154,
+   "ins": 623,
+   "cer": 0.2205
+  },
+  "p50": 0.988,
+  "p90": 1.443,
+  "within1.5s": 0.921
+ },
+ "wallSec": 628.4,
+ "perStream": [
+  {
+   "id": "reazon-dev-00",
+   "sec": 303.3,
+   "refLen": 1202,
+   "sub": 73,
+   "del": 94,
+   "ins": 52,
+   "cer": 0.1822,
+   "computeSec": 157.41
+  },
+  {
+   "id": "reazon-dev-01",
+   "sec": 301.6,
+   "refLen": 1061,
+   "sub": 54,
+   "del": 41,
+   "ins": 101,
+   "cer": 0.1847,
+   "computeSec": 148.98
+  },
+  {
+   "id": "reazon-dev-02",
+   "sec": 306.7,
+   "refLen": 1263,
+   "sub": 41,
+   "del": 33,
+   "ins": 101,
+   "cer": 0.1386,
+   "computeSec": 162.87
+  },
+  {
+   "id": "reazon-dev-03",
+   "sec": 302.6,
+   "refLen": 1081,
+   "sub": 44,
+   "del": 19,
+   "ins": 125,
+   "cer": 0.1739,
+   "computeSec": 150.6
+  }
+ ]
+}

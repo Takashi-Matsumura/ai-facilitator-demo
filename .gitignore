@@ -39,3 +39,14 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# 音声・録音・文字起こしの生データは入れない（社内の会話を含みうるため）
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.webm
+*.opus
+/bench/
+/recordings/

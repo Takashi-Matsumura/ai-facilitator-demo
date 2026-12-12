@@ -1,0 +1,50 @@
+{
+ "set": "fleurs-dev",
+ "tag": "off-turbo",
+ "pipeline": "offline",
+ "config": {
+  "model": "mlx-community/whisper-large-v3-turbo"
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "python": "3.13.12",
+  "mlx_whisper": "0.4.3",
+  "silero_vad": "6.3",
+  "git": "c3dee43"
+ },
+ "streams": 2,
+ "audioMin": 10.1,
+ "total": {
+  "refLen": 2201,
+  "sub": 115,
+  "del": 215,
+  "ins": 33,
+  "cer": 0.1649
+ },
+ "rtf": 0.039,
+ "latency": null,
+ "wallSec": 23.9,
+ "perStream": [
+  {
+   "id": "fleurs-dev-00",
+   "sec": 303.2,
+   "refLen": 1146,
+   "sub": 36,
+   "del": 113,
+   "ins": 29,
+   "cer": 0.1553,
+   "computeSec": 12.81
+  },
+  {
+   "id": "fleurs-dev-01",
+   "sec": 300.6,
+   "refLen": 1055,
+   "sub": 79,
+   "del": 102,
+   "ins": 4,
+   "cer": 0.1754,
+   "computeSec": 10.65
+  }
+ ]
+}

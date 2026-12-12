@@ -1,0 +1,116 @@
+{
+ "set": "fleurs-test",
+ "tag": "rt-turbo-baseline",
+ "pipeline": "realtime",
+ "config": {
+  "model": "mlx-community/whisper-large-v3-turbo",
+  "min_silence_ms": 500,
+  "preroll_sec": 0.3,
+  "max_segment_sec": 20.0,
+  "min_segment_sec": 0.4,
+  "partial_every_sec": 1.0,
+  "partials": true,
+  "vad_threshold": 0.5,
+  "prompt_prev_chars": 0,
+  "fallback": false,
+  "fallback_partials": true,
+  "loop_cut": false,
+  "clean_min_silence_ms": 0,
+  "clean_max_segment_sec": 25.0,
+  "clean_schedule": "fifo",
+  "clean_max_wait_sec": 6.0,
+  "trim_hallu": false
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "python": "3.13.12",
+  "mlx_whisper": "0.4.3",
+  "silero_vad": "6.3",
+  "git": "dcfc9f6+dirty"
+ },
+ "streams": 6,
+ "audioMin": 30.7,
+ "total": {
+  "refLen": 6764,
+  "sub": 271,
+  "del": 120,
+  "ins": 58,
+  "cer": 0.0664
+ },
+ "rtf": 0.502,
+ "latency": {
+  "segments": 178,
+  "forcedSplits": 1,
+  "p50": 1.545,
+  "p90": 2.032,
+  "max": 3.105,
+  "within1.5s": 0.478,
+  "within10s": 1.0,
+  "firstTextP50": 1.612
+ },
+ "fast": null,
+ "wallSec": 933.2,
+ "perStream": [
+  {
+   "id": "fleurs-test-00",
+   "sec": 302.7,
+   "refLen": 1115,
+   "sub": 53,
+   "del": 33,
+   "ins": 4,
+   "cer": 0.0807,
+   "computeSec": 154.86
+  },
+  {
+   "id": "fleurs-test-01",
+   "sec": 302.7,
+   "refLen": 1140,
+   "sub": 42,
+   "del": 10,
+   "ins": 19,
+   "cer": 0.0623,
+   "computeSec": 159.4
+  },
+  {
+   "id": "fleurs-test-02",
+   "sec": 311.0,
+   "refLen": 1097,
+   "sub": 39,
+   "del": 15,
+   "ins": 13,
+   "cer": 0.0611,
+   "computeSec": 144.68
+  },
+  {
+   "id": "fleurs-test-03",
+   "sec": 311.3,
+   "refLen": 1167,
+   "sub": 56,
+   "del": 40,
+   "ins": 8,
+   "cer": 0.0891,
+   "computeSec": 158.77
+  },
+  {
+   "id": "fleurs-test-04",
+   "sec": 305.4,
+   "refLen": 1094,
+   "sub": 34,
+   "del": 17,
+   "ins": 2,
+   "cer": 0.0484,
+   "computeSec": 148.76
+  },
+  {
+   "id": "fleurs-test-05",
+   "sec": 311.8,
+   "refLen": 1151,
+   "sub": 47,
+   "del": 5,
+   "ins": 12,
+   "cer": 0.0556,
+   "computeSec": 160.47
+  }
+ ]
+}

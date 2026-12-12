@@ -1,0 +1,89 @@
+{
+ "set": "fleurs-dev",
+ "tag": "s3-clean-qwen17-max12",
+ "pipeline": "realtime",
+ "config": {
+  "model": "mlx-community/whisper-large-v3-turbo",
+  "min_silence_ms": 300,
+  "preroll_sec": 0.3,
+  "max_segment_sec": 20.0,
+  "min_segment_sec": 0.4,
+  "partial_every_sec": 2.0,
+  "partials": true,
+  "vad_threshold": 0.5,
+  "prompt_prev_chars": 0,
+  "fallback": false,
+  "fallback_partials": true,
+  "loop_cut": true,
+  "clean_min_silence_ms": 1200,
+  "clean_max_segment_sec": 12.0,
+  "clean_model": "mlx-community/Qwen3-ASR-1.7B-bf16",
+  "clean_schedule": "silence",
+  "clean_max_wait_sec": 6.0,
+  "trim_hallu": true
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "python": "3.13.12",
+  "mlx_whisper": "0.4.3",
+  "silero_vad": "6.3",
+  "git": "a517358+dirty"
+ },
+ "streams": 2,
+ "audioMin": 10.1,
+ "total": {
+  "refLen": 2201,
+  "sub": 87,
+  "del": 59,
+  "ins": 29,
+  "cer": 0.0795
+ },
+ "rtf": 0.405,
+ "latency": {
+  "segments": 59,
+  "forcedSplits": 9,
+  "p50": 2.592,
+  "p90": 3.778,
+  "max": 7.561,
+  "within1.5s": 0.0,
+  "within10s": 1.0,
+  "firstTextP50": null
+ },
+ "fast": {
+  "total": {
+   "refLen": 2201,
+   "sub": 93,
+   "del": 76,
+   "ins": 18,
+   "cer": 0.085
+  },
+  "p50": 1.043,
+  "p90": 1.569,
+  "within1.5s": 0.862,
+  "firstTextP50": 2.639
+ },
+ "wallSec": 249.2,
+ "perStream": [
+  {
+   "id": "fleurs-dev-00",
+   "sec": 303.2,
+   "refLen": 1146,
+   "sub": 53,
+   "del": 12,
+   "ins": 15,
+   "cer": 0.0698,
+   "computeSec": 128.54
+  },
+  {
+   "id": "fleurs-dev-01",
+   "sec": 300.6,
+   "refLen": 1055,
+   "sub": 34,
+   "del": 47,
+   "ins": 14,
+   "cer": 0.09,
+   "computeSec": 116.27
+  }
+ ]
+}
