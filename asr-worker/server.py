@@ -66,7 +66,7 @@ PARTIAL_EVERY_SEC = float(os.environ.get("PARTIAL_EVERY_SEC", "2.0"))
 TWO_PASS = os.environ.get("TWO_PASS", "1") != "0"
 CLEAN_MIN_SILENCE_MS = 1200
 CLEAN_MAX_SEGMENT_SEC = 25.0
-# 清書は速報が発話中でなく推論も空いているときに回す。ただし区切れてからこれだけ待ったら回す
+# 清書は推論が空いているとき（速報・途中結果の処理がないとき）に回す。ただし区切れてからこれだけ待ったら回す
 CLEAN_MAX_WAIT_SEC = 6.0
 MAX_FRAME_BYTES = 64 * 1024
 MAX_AGENDA_CHARS = 1000
@@ -369,21 +369,34 @@ class Session:
         if ev and "end" in ev:
             self.cut_clean(speaking_after=False)
         elif self.cseg_samples >= CLEAN_MAX_SEGMENT_SEC * SR:
-            self.cut_clean(speaking_after=True)
+            # 話が途切れず上限に達したら、最後に確定した速報の終わりで切る。
+            # 速報が清書の切れ目をまたぐと、その速報が次の清書の分として置き換えられてしまうため
+            lo = self.cseg_start + int(MIN_SEGMENT_SEC * SR)
+            at = max((e for _, _, e in self.fast_segs if lo < e < self.vad_pos), default=None)
+            self.cut_clean(speaking_after=True, at=at)
 
-    def cut_clean(self, speaking_after: bool):
+    def cut_clean(self, speaking_after: bool, at: int | None = None):
+        """清書の区間を切って待ち行列に入れる。at を指定すると、その位置で切り、残りは次の区間に回す。"""
         audio = np.concatenate(self.cseg)
-        self.clean_queue.append((time.monotonic(), self.cseg_start, self.vad_pos, audio))
-        self.cseg = [] if speaking_after else None
-        self.cseg_samples = 0
-        self.cseg_start = self.vad_pos
+        end = self.vad_pos if at is None else at
+        k = end - self.cseg_start
+        self.clean_queue.append((time.monotonic(), self.cseg_start, end, audio[:k]))
+        rest = audio[k:]
+        if speaking_after:
+            self.cseg = [rest] if len(rest) else []
+            self.cseg_samples = len(rest)
+        else:
+            self.cseg = None
+            self.cseg_samples = 0
+        self.cseg_start = end
 
     def pump_clean(self, force: bool = False):
-        """清書は、速報が発話中でなく推論も空いているときに回す（速報を待たせない）。
+        """清書は、推論が空いているときに回す（処理中の速報を待たせない）。
+        話が途切れない音声でも、速報の区間が開いたままなのを待たずに回す。
         区切れてから CLEAN_MAX_WAIT_SEC 待っても空かなければ、そのまま回す。"""
         while self.clean_queue:
             detected, start, end, audio = self.clean_queue[0]
-            idle = self.inflight == 0 and self.segment is None
+            idle = self.inflight == 0
             if not (force or idle or time.monotonic() - detected >= CLEAN_MAX_WAIT_SEC):
                 return
             self.clean_queue.pop(0)
