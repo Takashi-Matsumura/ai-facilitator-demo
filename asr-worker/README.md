@@ -58,7 +58,9 @@ uv run python eval/relevance_eval.py --dist                 # 類似度の分布
 | `RELEVANCE_MODE` | `abc`（`b` / `abc` / `ac`） |
 | `RELEVANCE_HI` / `RELEVANCE_LO` | `0.83` / `0.79` |
 | `TWO_PASS` | `1`（`0` で清書を止め、速報だけにする） |
+| `FAST_MAX_SEGMENT_SEC` | 2段構えのとき `10`、1段のとき `20`（速報の区間の上限） |
 | `FAST_MIN_SILENCE_MS` | `300`（速報を区切る無音の長さ） |
 | `PARTIAL_EVERY_SEC` | `2.0`（話している途中の文字を更新する間隔） |
+| `ASR_TRACE` | `0`（`1` で推論ごとの待ち時間と実行時間をログに出す。検証用） |
 | `TOPIC` | `1`（`0` で「何について話しているか」の更新を無効化） |
 | `ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001` |

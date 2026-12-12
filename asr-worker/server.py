@@ -52,6 +52,7 @@ from topic import TopicTracker  # noqa: E402
 import compare  # noqa: E402
 
 log = logging.getLogger("asr-worker")
+TRACE = os.environ.get("ASR_TRACE") == "1"  # 推論の待ち時間と実行時間をログに出す（検証用）
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
 SR = 16000
@@ -59,15 +60,19 @@ VAD_CHUNK = 512  # Silero VAD が受け付ける 16kHz のチャンク長（32ms
 PREROLL_SEC = 0.3  # 発話開始の判定前の音声も含める
 # 値は検証（eval/、docs/asr-eval-report.md）で選んだもの
 MIN_SILENCE_MS = int(os.environ.get("FAST_MIN_SILENCE_MS", "300"))  # 速報：この長さ無音が続いたら区切る
-MAX_SEGMENT_SEC = 20.0  # Whisper の 30 秒窓に収めるため、長い発話は強制的に区切る
 MIN_SEGMENT_SEC = 0.4  # これより短い区間は文字起こししない（咳・物音対策）
 PARTIAL_EVERY_SEC = float(os.environ.get("PARTIAL_EVERY_SEC", "2.0"))
 # 2 段構えの清書：長めの無音で区切り直して起こし、速報を置き換える
 TWO_PASS = os.environ.get("TWO_PASS", "1") != "0"
+# 速報の区間の上限。長い区間は途中結果・速報の推論が重くなり、次の速報を待たせる。
+# 2 段構えでは速報は清書に置き換わるので短めにする（1 段のときは Whisper の 30 秒窓に収まる 20 秒）
+MAX_SEGMENT_SEC = float(os.environ.get("FAST_MAX_SEGMENT_SEC", "10.0" if TWO_PASS else "20.0"))
 CLEAN_MIN_SILENCE_MS = 1200
 CLEAN_MAX_SEGMENT_SEC = 25.0
 # 清書は推論が空いているとき（速報・途中結果の処理がないとき）に回す。ただし区切れてからこれだけ待ったら回す
 CLEAN_MAX_WAIT_SEC = 6.0
+# 清書（約 1 秒かかる）は、速報が区切れにくい瞬間（話していないか、話し始めてこの秒数以内）に始める
+ONSET_WINDOW_SEC = 1.5
 MAX_FRAME_BYTES = 64 * 1024
 MAX_AGENDA_CHARS = 1000
 MAX_AGENDA_ITEMS = 20
@@ -228,9 +233,19 @@ class Session:
         self.tasks.add(t)
         t.add_done_callback(self.tasks.discard)
 
-    def infer(self, fn, *args) -> asyncio.Future:
+    def infer(self, fn, *args, kind: str = "") -> asyncio.Future:
         """推論スレッドに今すぐ投入する（投入順に実行される）。終わったら清書を回せるか確かめる。"""
         self.inflight += 1
+        if TRACE:
+            queued = time.monotonic()
+            inner = fn
+
+            def fn(*a):  # 待ち時間と実行時間を記録する（検証用。ASR_TRACE=1 のとき）
+                t = time.monotonic()
+                try:
+                    return inner(*a)
+                finally:
+                    log.info("trace kind=%s wait=%.3f run=%.3f", kind, t - queued, time.monotonic() - t)
         fut = self.loop.run_in_executor(executor, fn, *args)
         fut.add_done_callback(self._infer_done)
         return fut
@@ -238,6 +253,11 @@ class Session:
     def _infer_done(self, _fut):
         self.inflight -= 1
         self.pump_clean()
+
+    def quiet(self) -> bool:
+        """長い処理を始めてよい瞬間か。推論が空いていて、話していないか話し始めた直後なら、
+        しばらく速報は区切れない（速報の区切りには発話と 0.3 秒の無音が要る）。"""
+        return self.inflight == 0 and (self.segment is None or self.seg_samples <= ONSET_WINDOW_SEC * SR)
 
     async def feed(self, samples: np.ndarray):
         self.samples_fed += len(samples)
@@ -293,7 +313,7 @@ class Session:
             return
         self.partial_busy = True
         seg_id = self.next_id
-        fut = self.infer(transcribe, np.concatenate(self.segment), self.prompt)
+        fut = self.infer(transcribe, np.concatenate(self.segment), self.prompt, kind="partial")
 
         async def run():
             try:
@@ -324,7 +344,7 @@ class Session:
             return
 
         t0 = time.perf_counter()
-        fut = self.infer(transcribe, audio, self.prompt)
+        fut = self.infer(transcribe, audio, self.prompt, kind="fast")
 
         async def run():
             text = await fut
@@ -335,7 +355,7 @@ class Session:
             })
             if text and self.classifier is not None:
                 # 推論スレッドは FIFO なので、判定も発話順に実行される（文脈の順序が保たれる）
-                j = await self.infer(self.classifier.classify, text)
+                j = await self.infer(self.classifier.classify, text, kind="relevance")
                 await self.send({"type": "label", "id": seg_id, "label": j.label, "kind": j.kind,
                                  "agenda": j.agenda, "score": None if j.score is None else round(j.score, 3),
                                  "stage": j.stage, "latencyMs": j.latency_ms})
@@ -391,18 +411,17 @@ class Session:
         self.cseg_start = end
 
     def pump_clean(self, force: bool = False):
-        """清書は、推論が空いているときに回す（処理中の速報を待たせない）。
-        話が途切れない音声でも、速報の区間が開いたままなのを待たずに回す。
-        区切れてから CLEAN_MAX_WAIT_SEC 待っても空かなければ、そのまま回す。"""
+        """清書は、速報が区切れにくい瞬間（quiet）に回す。清書は約 1 秒かかり、その間に区切れた速報を待たせるため。
+        区切れてから CLEAN_MAX_WAIT_SEC 待ってもその瞬間が来なければ、そのまま回す。"""
         while self.clean_queue:
             detected, start, end, audio = self.clean_queue[0]
-            idle = self.inflight == 0
+            idle = self.quiet()
             if not (force or idle or time.monotonic() - detected >= CLEAN_MAX_WAIT_SEC):
                 return
             self.clean_queue.pop(0)
             clean_id = self.next_clean_id
             self.next_clean_id += 1
-            fut = self.infer(transcribe, audio, None) if len(audio) >= MIN_SEGMENT_SEC * SR else None
+            fut = self.infer(transcribe, audio, None, kind="clean") if len(audio) >= MIN_SEGMENT_SEC * SR else None
             self.spawn(self.run_clean(clean_id, fut, detected, start, end, len(audio)))
 
     async def run_clean(self, clean_id: int, fut, detected: float, start: int, end: int, n_samples: int):
@@ -425,7 +444,7 @@ class Session:
         if not (self.topic.should_update() or (force and self.topic.pending)):
             return
         self.topic_busy = True
-        fut = self.infer(self.topic.update, self.topic.take())
+        fut = self.infer(self.topic.update, self.topic.take(), kind="topic")
 
         async def run():
             try:
