@@ -1,2 +1,6 @@
 .venv/
 __pycache__/
+
+# 検証用データ（公開コーパスの音声。リポジトリには入れない）
+eval/data/
+eval/results/raw/

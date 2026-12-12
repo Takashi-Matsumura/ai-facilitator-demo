@@ -1,0 +1,71 @@
+{
+ "set": "fleurs-dev",
+ "tag": "s1-sil1200",
+ "pipeline": "realtime",
+ "config": {
+  "model": "mlx-community/whisper-large-v3-turbo",
+  "min_silence_ms": 1200,
+  "preroll_sec": 0.3,
+  "max_segment_sec": 20.0,
+  "min_segment_sec": 0.4,
+  "partial_every_sec": 1.0,
+  "partials": true,
+  "vad_threshold": 0.5,
+  "prompt_prev_chars": 0,
+  "fallback": false,
+  "fallback_partials": true,
+  "loop_cut": true,
+  "trim_hallu": true
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "python": "3.13.12",
+  "mlx_whisper": "0.4.3",
+  "silero_vad": "6.3",
+  "git": "c3dee43"
+ },
+ "streams": 2,
+ "audioMin": 10.1,
+ "total": {
+  "refLen": 2201,
+  "sub": 71,
+  "del": 62,
+  "ins": 16,
+  "cer": 0.0677
+ },
+ "rtf": 0.513,
+ "latency": {
+  "segments": 52,
+  "forcedSplits": 1,
+  "p50": 2.21,
+  "p90": 2.577,
+  "max": 2.804,
+  "within1.5s": 0.0,
+  "within10s": 1.0,
+  "firstTextP50": 1.567
+ },
+ "wallSec": 311.7,
+ "perStream": [
+  {
+   "id": "fleurs-dev-00",
+   "sec": 303.2,
+   "refLen": 1146,
+   "sub": 35,
+   "del": 10,
+   "ins": 13,
+   "cer": 0.0506,
+   "computeSec": 164.98
+  },
+  {
+   "id": "fleurs-dev-01",
+   "sec": 300.6,
+   "refLen": 1055,
+   "sub": 36,
+   "del": 52,
+   "ins": 3,
+   "cer": 0.0863,
+   "computeSec": 144.75
+  }
+ ]
+}

@@ -1,0 +1,70 @@
+{
+ "set": "reazon-dev",
+ "tag": "off-large",
+ "pipeline": "offline",
+ "config": {
+  "model": "mlx-community/whisper-large-v3-mlx"
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "python": "3.13.12",
+  "mlx_whisper": "0.4.3",
+  "silero_vad": "6.3",
+  "git": "c3dee43"
+ },
+ "streams": 4,
+ "audioMin": 20.2,
+ "total": {
+  "refLen": 4607,
+  "sub": 243,
+  "del": 151,
+  "ins": 413,
+  "cer": 0.1752
+ },
+ "rtf": 0.121,
+ "latency": null,
+ "wallSec": 148.0,
+ "perStream": [
+  {
+   "id": "reazon-dev-00",
+   "sec": 303.3,
+   "refLen": 1202,
+   "sub": 77,
+   "del": 56,
+   "ins": 58,
+   "cer": 0.1589,
+   "computeSec": 33.87
+  },
+  {
+   "id": "reazon-dev-01",
+   "sec": 301.6,
+   "refLen": 1061,
+   "sub": 61,
+   "del": 32,
+   "ins": 126,
+   "cer": 0.2064,
+   "computeSec": 34.56
+  },
+  {
+   "id": "reazon-dev-02",
+   "sec": 306.7,
+   "refLen": 1263,
+   "sub": 52,
+   "del": 39,
+   "ins": 105,
+   "cer": 0.1552,
+   "computeSec": 40.37
+  },
+  {
+   "id": "reazon-dev-03",
+   "sec": 302.6,
+   "refLen": 1081,
+   "sub": 53,
+   "del": 24,
+   "ins": 124,
+   "cer": 0.1859,
+   "computeSec": 37.95
+  }
+ ]
+}

@@ -1,0 +1,91 @@
+{
+ "set": "reazon-dev",
+ "tag": "rt-trim",
+ "pipeline": "realtime",
+ "config": {
+  "model": "mlx-community/whisper-large-v3-turbo",
+  "min_silence_ms": 500,
+  "preroll_sec": 0.3,
+  "max_segment_sec": 20.0,
+  "min_segment_sec": 0.4,
+  "partial_every_sec": 1.0,
+  "partials": true,
+  "vad_threshold": 0.5,
+  "prompt_prev_chars": 0,
+  "fallback": false,
+  "fallback_partials": true,
+  "loop_cut": false,
+  "trim_hallu": true
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "python": "3.13.12",
+  "mlx_whisper": "0.4.3",
+  "silero_vad": "6.3",
+  "git": "c3dee43"
+ },
+ "streams": 4,
+ "audioMin": 20.2,
+ "total": {
+  "refLen": 4607,
+  "sub": 222,
+  "del": 137,
+  "ins": 760,
+  "cer": 0.2429
+ },
+ "rtf": 0.57,
+ "latency": {
+  "segments": 241,
+  "forcedSplits": 2,
+  "p50": 1.257,
+  "p90": 1.844,
+  "max": 3.442,
+  "within1.5s": 0.701,
+  "within10s": 1.0,
+  "firstTextP50": 1.555
+ },
+ "wallSec": 695.9,
+ "perStream": [
+  {
+   "id": "reazon-dev-00",
+   "sec": 303.3,
+   "refLen": 1202,
+   "sub": 78,
+   "del": 51,
+   "ins": 98,
+   "cer": 0.1889,
+   "computeSec": 182.09
+  },
+  {
+   "id": "reazon-dev-01",
+   "sec": 301.6,
+   "refLen": 1061,
+   "sub": 61,
+   "del": 42,
+   "ins": 149,
+   "cer": 0.2375,
+   "computeSec": 175.43
+  },
+  {
+   "id": "reazon-dev-02",
+   "sec": 306.7,
+   "refLen": 1263,
+   "sub": 50,
+   "del": 30,
+   "ins": 340,
+   "cer": 0.3325,
+   "computeSec": 193.46
+  },
+  {
+   "id": "reazon-dev-03",
+   "sec": 302.6,
+   "refLen": 1081,
+   "sub": 33,
+   "del": 14,
+   "ins": 173,
+   "cer": 0.2035,
+   "computeSec": 140.68
+  }
+ ]
+}
