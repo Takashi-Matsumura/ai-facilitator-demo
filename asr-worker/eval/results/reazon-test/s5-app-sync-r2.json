@@ -1,0 +1,192 @@
+{
+ "set": "reazon-test",
+ "tag": "s5-app-sync-r2",
+ "pipeline": "realtime",
+ "config": {
+  "model": "mlx-community/whisper-large-v3-turbo",
+  "min_silence_ms": 300,
+  "preroll_sec": 0.3,
+  "max_segment_sec": 10.0,
+  "min_segment_sec": 0.4,
+  "partial_every_sec": 2.0,
+  "partials": true,
+  "vad_threshold": 0.5,
+  "prompt_prev_chars": 0,
+  "fallback": false,
+  "fallback_partials": true,
+  "loop_cut": true,
+  "clean_min_silence_ms": 1200,
+  "clean_max_segment_sec": 25.0,
+  "clean_model": "",
+  "clean_schedule": "quiet",
+  "clean_max_wait_sec": 6.0,
+  "clean_onset_sec": 1.5,
+  "clean_cut_at_fast": true,
+  "fast_cut_from_sec": 0.0,
+  "trim_hallu": true
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "python": "3.13.12",
+  "mlx_whisper": "0.4.3",
+  "silero_vad": "6.3",
+  "git": "a512315+dirty"
+ },
+ "streams": 12,
+ "audioMin": 60.9,
+ "total": {
+  "refLen": 13052,
+  "sub": 713,
+  "del": 339,
+  "ins": 1005,
+  "cer": 0.1576
+ },
+ "rtf": 0.438,
+ "latency": {
+  "segments": 358,
+  "forcedSplits": 33,
+  "p50": 1.993,
+  "p90": 2.811,
+  "max": 12.795,
+  "within1.5s": 0.02,
+  "within10s": 0.983,
+  "firstTextP50": null
+ },
+ "fast": {
+  "total": {
+   "refLen": 13052,
+   "sub": 862,
+   "del": 300,
+   "ins": 2086,
+   "cer": 0.2489
+  },
+  "p50": 0.972,
+  "p90": 1.404,
+  "within1.5s": 0.943,
+  "firstTextP50": 2.575
+ },
+ "wallSec": 1622.6,
+ "perStream": [
+  {
+   "id": "reazon-test-00",
+   "sec": 313.3,
+   "refLen": 1187,
+   "sub": 56,
+   "del": 46,
+   "ins": 64,
+   "cer": 0.1398,
+   "computeSec": 131.28
+  },
+  {
+   "id": "reazon-test-01",
+   "sec": 305.0,
+   "refLen": 1157,
+   "sub": 41,
+   "del": 26,
+   "ins": 80,
+   "cer": 0.1271,
+   "computeSec": 137.09
+  },
+  {
+   "id": "reazon-test-02",
+   "sec": 301.5,
+   "refLen": 1094,
+   "sub": 77,
+   "del": 25,
+   "ins": 61,
+   "cer": 0.149,
+   "computeSec": 126.57
+  },
+  {
+   "id": "reazon-test-03",
+   "sec": 310.2,
+   "refLen": 1137,
+   "sub": 78,
+   "del": 27,
+   "ins": 126,
+   "cer": 0.2032,
+   "computeSec": 139.87
+  },
+  {
+   "id": "reazon-test-04",
+   "sec": 304.8,
+   "refLen": 1118,
+   "sub": 58,
+   "del": 28,
+   "ins": 108,
+   "cer": 0.1735,
+   "computeSec": 136.72
+  },
+  {
+   "id": "reazon-test-05",
+   "sec": 302.4,
+   "refLen": 1089,
+   "sub": 65,
+   "del": 30,
+   "ins": 32,
+   "cer": 0.1166,
+   "computeSec": 131.33
+  },
+  {
+   "id": "reazon-test-06",
+   "sec": 305.9,
+   "refLen": 963,
+   "sub": 45,
+   "del": 10,
+   "ins": 99,
+   "cer": 0.1599,
+   "computeSec": 133.03
+  },
+  {
+   "id": "reazon-test-07",
+   "sec": 302.2,
+   "refLen": 1063,
+   "sub": 34,
+   "del": 10,
+   "ins": 105,
+   "cer": 0.1402,
+   "computeSec": 133.5
+  },
+  {
+   "id": "reazon-test-08",
+   "sec": 304.3,
+   "refLen": 974,
+   "sub": 79,
+   "del": 48,
+   "ins": 107,
+   "cer": 0.2402,
+   "computeSec": 137.44
+  },
+  {
+   "id": "reazon-test-09",
+   "sec": 300.8,
+   "refLen": 1154,
+   "sub": 60,
+   "del": 29,
+   "ins": 66,
+   "cer": 0.1343,
+   "computeSec": 133.02
+  },
+  {
+   "id": "reazon-test-10",
+   "sec": 301.1,
+   "refLen": 1040,
+   "sub": 59,
+   "del": 35,
+   "ins": 56,
+   "cer": 0.1442,
+   "computeSec": 124.47
+  },
+  {
+   "id": "reazon-test-11",
+   "sec": 301.5,
+   "refLen": 1076,
+   "sub": 61,
+   "del": 25,
+   "ins": 101,
+   "cer": 0.1738,
+   "computeSec": 134.64
+  }
+ ]
+}
