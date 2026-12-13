@@ -65,6 +65,9 @@ class RealtimeConfig:
     clean_onset_sec: float = 1.5
     # 清書が clean_max_segment_sec に達したとき、最後に確定した速報の終わりで切る（server.py の現状）
     clean_cut_at_fast: bool = False
+    # 速報が max_segment_sec に達したとき、後ろ側（fast_cut_from_sec 以降）で VAD の確率が最も低い瞬間で切る。
+    # 0 なら上限ちょうどで切る（文の途中で切れやすい）
+    fast_cut_from_sec: float = 0.0
     # 文中・文末に紛れた定型の幻覚（「ご視聴ありがとうございました」など）を取り除く
     trim_hallu: bool = False
 
@@ -149,6 +152,32 @@ def whisper_segment(audio: np.ndarray, model: str, prompt: str | None,
     return "" if text in HALLUCINATIONS else text
 
 
+class ProbTap:
+    """Silero VAD のモデルを包み、直近のチャンクの「音声らしさ」の確率を残す（VADIterator の判定は変えない）。"""
+
+    def __init__(self, model):
+        self.model = model
+        self.last = 0.0
+
+    def __call__(self, x, sr):
+        p = self.model(x, sr)
+        self.last = float(p.item())
+        return p
+
+    def reset_states(self):
+        self.model.reset_states()
+
+
+def quietest_chunk(probs: list[float], lo: int) -> int | None:
+    """probs[lo:] のうち、前後 1 チャンクを含めた平均の確率が最も低いチャンクの番号（その後ろで切る）。"""
+    best, at = None, None
+    for i in range(max(lo, 1), len(probs) - 1):
+        v = probs[i - 1] + probs[i] + probs[i + 1]
+        if best is None or v < best:
+            best, at = v, i
+    return at
+
+
 def warmup(model: str):
     whisper_segment(np.zeros(SR, dtype=np.float32), model, None)
 
@@ -156,16 +185,21 @@ def warmup(model: str):
 class Segmenter:
     """server.py と同じ規則で、VAD により音声を発話区間に区切る。区切り 1 系統ごとに VAD の状態を独立に持つ。"""
 
-    def __init__(self, min_silence_ms: int, threshold: float, preroll_sec: float, max_segment_sec: float):
+    def __init__(self, min_silence_ms: int, threshold: float, preroll_sec: float, max_segment_sec: float,
+                 cut_from_sec: float = 0.0):
         # Silero VAD のモデルは内部状態を持つので、系統ごとに別のインスタンスを使う
-        self.vad = VADIterator(load_silero_vad(), threshold=threshold, sampling_rate=SR,
+        self.tap = ProbTap(load_silero_vad())
+        self.vad = VADIterator(self.tap, threshold=threshold, sampling_rate=SR,
                                min_silence_duration_ms=min_silence_ms)
+        self.cut_from = int(cut_from_sec * SR / VAD_CHUNK)
+        self.probs: list[float] = []  # seg の各チャンクの確率（preroll ぶんは 1 とみなす）
         self.max_pre = int(preroll_sec * SR / VAD_CHUNK)
         self.max_samples = max_segment_sec * SR
         self.preroll: list[np.ndarray] = []
         self.seg: list[np.ndarray] | None = None
         self.samples = 0
         self.start = 0.0
+        self.opened = 0.0  # 区間の開始（preroll 込み）、または上限で切った時刻（回した残りは数えない）
 
     def push(self, chunk: np.ndarray, now: float, boundary=None):
         """("start",) / ("end", audio, start, speech_end, forced) / ("grow",) / None を返す。
@@ -177,12 +211,15 @@ class Segmenter:
                 self.preroll.pop(0)
             if ev and "start" in ev:
                 self.seg = list(self.preroll)
+                self.probs = [1.0] * (len(self.seg) - 1) + [self.tap.last]
                 self.samples = sum(len(c) for c in self.seg)
                 self.start = now - self.samples / SR
+                self.opened = self.start
                 self.preroll = []
                 return ("start",)
             return None
         self.seg.append(chunk)
+        self.probs.append(self.tap.last)
         self.samples += len(chunk)
         if ev and "end" in ev:
             out = ("end", np.concatenate(self.seg), self.start, min(ev["end"] / SR, now), False)
@@ -190,6 +227,14 @@ class Segmenter:
             return out
         if self.samples >= self.max_samples:
             at = boundary(self.start, now) if boundary is not None else None
+            if at is None and self.cut_from > 0 and (i := quietest_chunk(self.probs, self.cut_from)) is not None:
+                at = self.start + (i + 1) * VAD_CHUNK / SR
+                k = (i + 1) * VAD_CHUNK
+                a = np.concatenate(self.seg)
+                out = ("end", a[:k], self.start, at, True)
+                self.seg, self.probs = self.seg[i + 1:], self.probs[i + 1:]
+                self.samples, self.start, self.opened = len(a) - k, at, now
+                return out
             if at is not None:
                 a = np.concatenate(self.seg)
                 k = round((at - self.start) * SR)
@@ -198,7 +243,7 @@ class Segmenter:
                 self.seg, self.samples, self.start = ([rest] if len(rest) else []), len(rest), at
                 return out
             out = ("end", np.concatenate(self.seg), self.start, now, True)
-            self.seg, self.samples, self.start = [], 0, now
+            self.seg, self.probs, self.samples, self.start, self.opened = [], [], 0, now, now
             return out
         return ("grow",)
 
@@ -221,7 +266,8 @@ def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
     """速報（server.py の方式）。cfg.clean_min_silence_ms > 0 なら、同じワーカーで清書（長めの無音で区切り、
     途中結果なし）も並行して行う 2 段構えになり、"text" は清書、"fastText" は速報の結果になる。"""
     w = Worker()
-    fast = Segmenter(cfg.min_silence_ms, cfg.vad_threshold, cfg.preroll_sec, cfg.max_segment_sec)
+    fast = Segmenter(cfg.min_silence_ms, cfg.vad_threshold, cfg.preroll_sec, cfg.max_segment_sec,
+                     cfg.fast_cut_from_sec)
     clean = (Segmenter(cfg.clean_min_silence_ms, cfg.vad_threshold, cfg.preroll_sec, cfg.clean_max_segment_sec)
              if cfg.clean_min_silence_ms > 0 else None)
     segs: list[Segment] = []
@@ -275,7 +321,7 @@ def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
             if cfg.clean_schedule == "silence" and not ((free and fast.seg is None) or overdue):
                 return
             if cfg.clean_schedule == "quiet":
-                onset = fast.seg is None or fast.samples <= cfg.clean_onset_sec * SR
+                onset = fast.seg is None or now - fast.opened <= cfg.clean_onset_sec
                 if not ((free and onset) or overdue):
                     return
             clean_queue.pop(0)
@@ -290,7 +336,7 @@ def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
             if ev[0] == "start":
                 last_partial_at, first_text = 0, None
             elif ev[0] == "end":
-                fast_ends.append(now)
+                fast_ends.append(ev[3] if ev[4] else now)  # 強制分割は切った位置
                 finalize(now, ev)
                 if ev[4]:  # 強制分割：同じ発話が続く
                     last_partial_at, first_text = 0, None

@@ -38,12 +38,13 @@ uv run python eval/summarize.py reazon-dev
 ```sh
 uv run python eval/run_asr.py --set reazon-test --pipeline realtime --tag s5-app-sync \
   --min-silence-ms 300 --partial-every-sec 2.0 --loop-cut true --trim-hallu true \
-  --clean-min-silence-ms 1200 --clean-schedule quiet --clean-cut-at-fast true --max-segment-sec 10
+  --clean-min-silence-ms 1200 --clean-schedule quiet --clean-cut-at-fast true --max-segment-sec 10 --fast-cut-from-sec 5
 ```
 
 - `--clean-schedule quiet`：清書は、ワーカーが空いていて、速報側が発話中でないか話し始めて 1.5 秒以内（`--clean-onset-sec`）のときに回す。来なければ 6 秒で回す
 - `--clean-cut-at-fast true`：清書が 25 秒の上限に達したら、最後に確定した速報の終わりで切る
 - `--max-segment-sec 10`：2 段構えのときの速報の区間の上限
+- `--fast-cut-from-sec 5`：速報が上限に達したら、5 秒より後で VAD の確率が最も低い瞬間で切り、残りは次の区間に回す
 - 話題の要約（`topic.py`、LLM）は模擬しない。アプリではその分だけ速報が待たされることがある
 
 ## 測り方

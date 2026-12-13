@@ -67,6 +67,9 @@ TWO_PASS = os.environ.get("TWO_PASS", "1") != "0"
 # 速報の区間の上限。長い区間は途中結果・速報の推論が重くなり、次の速報を待たせる。
 # 2 段構えでは速報は清書に置き換わるので短めにする（1 段のときは Whisper の 30 秒窓に収まる 20 秒）
 MAX_SEGMENT_SEC = float(os.environ.get("FAST_MAX_SEGMENT_SEC", "10.0" if TWO_PASS else "20.0"))
+# 上限に達したら、区間の後ろ側（この秒数より後）で最も「話していない」瞬間で切り、残りは次の区間に回す。
+# 上限ちょうどで切ると文の途中で切れ、速報の誤りが増える（eval で確認）
+FAST_CUT_FROM_SEC = float(os.environ.get("FAST_CUT_FROM_SEC", str(MAX_SEGMENT_SEC / 2)))
 CLEAN_MIN_SILENCE_MS = 1200
 CLEAN_MAX_SEGMENT_SEC = 25.0
 # 清書は推論が空いているとき（速報・途中結果の処理がないとき）に回す。ただし区切れてからこれだけ待ったら回す
@@ -108,6 +111,32 @@ HALLU_PATTERN = re.compile(r"(ご視聴ありがとうございました|チャ�
 # 同じ語句が 3 回以上・計 10 文字以上続いたら 1 回に縮める。「ははは」のような短い繰り返しは残す
 LOOP_PATTERN = re.compile(r"(.{1,30}?)\1{2,}", re.DOTALL)
 LOOP_MIN_CHARS = 10
+
+class ProbTap:
+    """Silero VAD のモデルを包み、直近のチャンクの「音声らしさ」の確率を残す（VADIterator の判定は変えない）。"""
+
+    def __init__(self, model):
+        self.model = model
+        self.last = 0.0
+
+    def __call__(self, x, sr):
+        p = self.model(x, sr)
+        self.last = float(p.item())
+        return p
+
+    def reset_states(self):
+        self.model.reset_states()
+
+
+def quietest_chunk(probs: list[float], lo: int) -> int | None:
+    """probs[lo:] のうち、前後 1 チャンクを含めた平均の確率が最も低いチャンクの番号（その後ろで切る）。"""
+    best, at = None, None
+    for i in range(max(lo, 1), len(probs) - 1):
+        v = probs[i - 1] + probs[i] + probs[i + 1]
+        if best is None or v < best:
+            best, at = v, i
+    return at
+
 
 # mlx の推論は 1 本のスレッドに直列化する（同時実行させない）
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
@@ -196,12 +225,15 @@ class Session:
         self.topic_busy = False
         self.samples_fed = 0  # 受け取った音声の長さ（音声上の現在時刻の算出用）
         self.vad_pos = 0  # VAD に通し終えた音声の長さ（サンプル数）
-        self.vad = VADIterator(vad_model, sampling_rate=SR, min_silence_duration_ms=MIN_SILENCE_MS)
+        self.vad_tap = ProbTap(vad_model)
+        self.vad = VADIterator(self.vad_tap, sampling_rate=SR, min_silence_duration_ms=MIN_SILENCE_MS)
+        self.seg_probs: list[float] = []  # 速報の区間の各チャンクの確率（preroll ぶんは 1 とみなす）
         self.pending = np.zeros(0, dtype=np.float32)  # VAD チャンクに満たない端数
         self.preroll: list[np.ndarray] = []
         self.segment: list[np.ndarray] | None = None  # 発話中のみ list
         self.seg_samples = 0
         self.seg_start = 0  # 速報の区間の開始（サンプル）
+        self.seg_opened = 0  # 区間の開始（preroll 込み）、または上限で切った位置（quiet() 用。回した残りは数えない）
         self.last_partial_at = 0
         self.next_id = 0
         self.partial_busy = False
@@ -257,7 +289,7 @@ class Session:
     def quiet(self) -> bool:
         """長い処理を始めてよい瞬間か。推論が空いていて、話していないか話し始めた直後なら、
         しばらく速報は区切れない（速報の区切りには発話と 0.3 秒の無音が要る）。"""
-        return self.inflight == 0 and (self.segment is None or self.seg_samples <= ONSET_WINDOW_SEC * SR)
+        return self.inflight == 0 and (self.segment is None or self.vad_pos - self.seg_opened <= ONSET_WINDOW_SEC * SR)
 
     async def feed(self, samples: np.ndarray):
         self.samples_fed += len(samples)
@@ -288,21 +320,25 @@ class Session:
                 self.preroll.pop(0)
             if ev and "start" in ev:
                 self.segment = list(self.preroll)
+                self.seg_probs = [1.0] * (len(self.segment) - 1) + [self.vad_tap.last]
                 self.seg_samples = sum(len(c) for c in self.segment)
                 self.seg_start = self.vad_pos - self.seg_samples
+                self.seg_opened = self.seg_start
                 self.preroll = []
                 self.last_partial_at = 0
                 await self.send({"type": "vad", "speaking": True})
             return
 
         self.segment.append(chunk)
+        self.seg_probs.append(self.vad_tap.last)
         self.seg_samples += len(chunk)
 
         if ev and "end" in ev:
             self.finalize(speaking_after=False)
             await self.send({"type": "vad", "speaking": False})
         elif self.seg_samples >= MAX_SEGMENT_SEC * SR:
-            self.finalize(speaking_after=True)
+            i = quietest_chunk(self.seg_probs, int(FAST_CUT_FROM_SEC * SR / VAD_CHUNK))
+            self.finalize(speaking_after=True, cut_chunks=None if i is None else i + 1)
         elif self.seg_samples - self.last_partial_at >= PARTIAL_EVERY_SEC * SR:
             self.last_partial_at = self.seg_samples
             self.request_partial()
@@ -326,16 +362,22 @@ class Session:
 
         self.spawn(run())
 
-    def finalize(self, speaking_after: bool):
-        audio = np.concatenate(self.segment)
-        at_sec = self.samples_fed / SR  # 発話の終わりの、音声上の時刻
+    def finalize(self, speaking_after: bool, cut_chunks: int | None = None):
+        """速報の区間を確定する。cut_chunks を指定すると先頭のそのチャンク数だけを確定し、残りは次の区間に回す。"""
+        head = self.segment if cut_chunks is None else self.segment[:cut_chunks]
+        rest = [] if cut_chunks is None else self.segment[cut_chunks:]
+        audio = np.concatenate(head)
+        end = self.seg_start + len(audio)
+        at_sec = (self.samples_fed if cut_chunks is None else end) / SR  # 発話の終わりの、音声上の時刻
         seg_id = self.next_id
         start_sec = round(self.seg_start / SR, 2)
-        self.fast_segs.append((seg_id, self.seg_start, self.vad_pos))
+        self.fast_segs.append((seg_id, self.seg_start, self.vad_pos if cut_chunks is None else end))
         self.next_id += 1
-        self.segment = [] if speaking_after else None
-        self.seg_samples = 0
-        self.seg_start = self.vad_pos
+        self.segment = rest if speaking_after else None
+        self.seg_probs = self.seg_probs[len(head):] if speaking_after else []
+        self.seg_samples = sum(len(c) for c in rest) if speaking_after else 0
+        self.seg_start = self.vad_pos if cut_chunks is None else end
+        self.seg_opened = self.vad_pos
         self.last_partial_at = 0
 
         if len(audio) < MIN_SEGMENT_SEC * SR:
