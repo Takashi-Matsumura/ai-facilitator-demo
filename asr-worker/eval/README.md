@@ -33,6 +33,19 @@ uv run python eval/summarize.py reazon-dev
 
 設定項目は `pipelines.RealtimeConfig` の各フィールドがそのままオプションになる（`--min-silence-ms 300` など）。
 
+いまのアプリ（`server.py`、2 段構え）と同じ動きにするには、次の設定にする。
+
+```sh
+uv run python eval/run_asr.py --set reazon-test --pipeline realtime --tag s5-app-sync \
+  --min-silence-ms 300 --partial-every-sec 2.0 --loop-cut true --trim-hallu true \
+  --clean-min-silence-ms 1200 --clean-schedule quiet --clean-cut-at-fast true --max-segment-sec 10
+```
+
+- `--clean-schedule quiet`：清書は、ワーカーが空いていて、速報側が発話中でないか話し始めて 1.5 秒以内（`--clean-onset-sec`）のときに回す。来なければ 6 秒で回す
+- `--clean-cut-at-fast true`：清書が 25 秒の上限に達したら、最後に確定した速報の終わりで切る
+- `--max-segment-sec 10`：2 段構えのときの速報の区間の上限
+- 話題の要約（`topic.py`、LLM）は模擬しない。アプリではその分だけ速報が待たされることがある
+
 ## 測り方
 
 - **リアルタイム**：`server.py` の区切り処理（Silero VAD、プリロール、最短・最長区間、1 秒ごとの途中結果）を

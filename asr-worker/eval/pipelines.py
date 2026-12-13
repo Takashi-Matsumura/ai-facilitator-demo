@@ -59,8 +59,12 @@ class RealtimeConfig:
     clean_model: str = ""  # 清書のモデル（空なら model と同じ）
     # 清書をいつ実行するか。fifo: 区切れたらすぐ（速報と同じ列に並ぶ）
     #   idle: ワーカーが空いているときだけ / silence: ワーカーが空いていて、かつ速報側が発話中でないときだけ
+    #   quiet: ワーカーが空いていて、速報側が発話中でないか話し始めて clean_onset_sec 以内のとき（server.py の現状）
     clean_schedule: str = "fifo"
-    clean_max_wait_sec: float = 6.0  # idle / silence でも、これだけ待ったら実行する（清書の遅れ基準 10 秒を守る）
+    clean_max_wait_sec: float = 6.0  # idle / silence / quiet でも、これだけ待ったら実行する（清書の遅れ基準 10 秒を守る）
+    clean_onset_sec: float = 1.5
+    # 清書が clean_max_segment_sec に達したとき、最後に確定した速報の終わりで切る（server.py の現状）
+    clean_cut_at_fast: bool = False
     # 文中・文末に紛れた定型の幻覚（「ご視聴ありがとうございました」など）を取り除く
     trim_hallu: bool = False
 
@@ -163,8 +167,9 @@ class Segmenter:
         self.samples = 0
         self.start = 0.0
 
-    def push(self, chunk: np.ndarray, now: float):
-        """("start",) / ("end", audio, start, speech_end, forced) / ("grow",) / None を返す。"""
+    def push(self, chunk: np.ndarray, now: float, boundary=None):
+        """("start",) / ("end", audio, start, speech_end, forced) / ("grow",) / None を返す。
+        boundary(start, now) が時刻を返すと、上限に達したときにその時刻で切り、残りを次の区間に回す。"""
         ev = self.vad(torch.from_numpy(chunk))
         if self.seg is None:
             self.preroll.append(chunk)
@@ -184,6 +189,14 @@ class Segmenter:
             self.seg, self.samples = None, 0
             return out
         if self.samples >= self.max_samples:
+            at = boundary(self.start, now) if boundary is not None else None
+            if at is not None:
+                a = np.concatenate(self.seg)
+                k = round((at - self.start) * SR)
+                out = ("end", a[:k], self.start, at, True)
+                rest = a[k:]
+                self.seg, self.samples, self.start = ([rest] if len(rest) else []), len(rest), at
+                return out
             out = ("end", np.concatenate(self.seg), self.start, now, True)
             self.seg, self.samples, self.start = [], 0, now
             return out
@@ -238,6 +251,11 @@ def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
         segs.append(Segment(start, speech_end, now, done, ft, text, forced, dur))
 
     clean_queue: list[tuple[float, tuple]] = []  # (区切れた時刻, 区間)
+    fast_ends: list[float] = []  # 速報の区間が区切れた時刻（清書を速報の切れ目で切るため）
+
+    def fast_boundary(start: float, now: float) -> float | None:
+        lo = start + cfg.min_segment_sec
+        return max((e for e in fast_ends if lo < e < now), default=None)
 
     def finalize_clean(now: float, ev, detected: float):
         _, a, start, speech_end, forced = ev
@@ -256,6 +274,10 @@ def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
                 return
             if cfg.clean_schedule == "silence" and not ((free and fast.seg is None) or overdue):
                 return
+            if cfg.clean_schedule == "quiet":
+                onset = fast.seg is None or fast.samples <= cfg.clean_onset_sec * SR
+                if not ((free and onset) or overdue):
+                    return
             clean_queue.pop(0)
             finalize_clean(now, ev, detected)
 
@@ -268,6 +290,7 @@ def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
             if ev[0] == "start":
                 last_partial_at, first_text = 0, None
             elif ev[0] == "end":
+                fast_ends.append(now)
                 finalize(now, ev)
                 if ev[4]:  # 強制分割：同じ発話が続く
                     last_partial_at, first_text = 0, None
@@ -279,7 +302,7 @@ def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
                     if text and first_text is None:
                         first_text = done
         if clean is not None:
-            cev = clean.push(chunk, now)
+            cev = clean.push(chunk, now, fast_boundary if cfg.clean_cut_at_fast else None)
             if cev is not None and cev[0] == "end":
                 clean_queue.append((now, cev))
             pump_clean(now)
