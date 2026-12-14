@@ -1,0 +1,145 @@
+{
+ "set": "jvs-dev-4-room",
+ "tag": "dev-on-titanet-t0.7",
+ "method": "online",
+ "emb": "titanet",
+ "numSpeakersGiven": false,
+ "threshold": 0.7,
+ "minEmbSec": 1.0,
+ "cond": {
+  "n_speakers": 4,
+  "conv_sec": 600.0,
+  "gap": [
+   0.2,
+   1.0
+  ],
+  "backchannel": 0.0,
+  "overlap": 0.0,
+  "same_gender": false,
+  "room": true
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "sherpa_onnx": "2.0.4",
+  "git": "e2f8463-dirty"
+ },
+ "convs": 3,
+ "audioMin": 30.2,
+ "rtf": 0.0213,
+ "stages": {
+  "A": {
+   "acc": 0.8967,
+   "bcAcc": null,
+   "der": 0.2355,
+   "confusion": 0.1307,
+   "countOk": 0.0,
+   "perConv": [
+    {
+     "id": "jvs-dev-4-room-00",
+     "sec": 603.4,
+     "acc": 0.9182,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.2604,
+     "miss": 0.1201,
+     "fa": 0.0,
+     "confusion": 0.1403,
+     "refSec": 506.08,
+     "nRef": 4,
+     "nHyp": 8,
+     "countOk": false
+    },
+    {
+     "id": "jvs-dev-4-room-01",
+     "sec": 603.5,
+     "acc": 0.9049,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.2218,
+     "miss": 0.1005,
+     "fa": 0.0,
+     "confusion": 0.1213,
+     "refSec": 500.86,
+     "nRef": 4,
+     "nHyp": 8,
+     "countOk": false
+    },
+    {
+     "id": "jvs-dev-4-room-02",
+     "sec": 604.2,
+     "acc": 0.867,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.2241,
+     "miss": 0.0937,
+     "fa": 0.0001,
+     "confusion": 0.1303,
+     "refSec": 498.15,
+     "nRef": 4,
+     "nHyp": 8,
+     "countOk": false
+    }
+   ]
+  },
+  "B": {
+   "acc": 0.3704,
+   "bcAcc": null,
+   "der": 0.7631,
+   "confusion": 0.6583,
+   "countOk": 0.0,
+   "perConv": [
+    {
+     "id": "jvs-dev-4-room-00",
+     "sec": 603.4,
+     "acc": 0.3633,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.8093,
+     "miss": 0.1201,
+     "fa": 0.0,
+     "confusion": 0.6892,
+     "refSec": 506.08,
+     "nRef": 4,
+     "nHyp": 157,
+     "countOk": false
+    },
+    {
+     "id": "jvs-dev-4-room-01",
+     "sec": 603.5,
+     "acc": 0.378,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.7372,
+     "miss": 0.1005,
+     "fa": 0.0,
+     "confusion": 0.6367,
+     "refSec": 500.86,
+     "nRef": 4,
+     "nHyp": 119,
+     "countOk": false
+    },
+    {
+     "id": "jvs-dev-4-room-02",
+     "sec": 604.2,
+     "acc": 0.3698,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.7423,
+     "miss": 0.0937,
+     "fa": 0.0001,
+     "confusion": 0.6485,
+     "refSec": 498.15,
+     "nRef": 4,
+     "nHyp": 118,
+     "countOk": false
+    }
+   ]
+  }
+ },
+ "embMs": {
+  "p50": 33.5,
+  "p90": 62.4,
+  "max": 142.8
+ }
+}

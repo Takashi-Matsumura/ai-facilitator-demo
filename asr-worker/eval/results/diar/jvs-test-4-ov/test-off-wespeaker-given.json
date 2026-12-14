@@ -1,0 +1,131 @@
+{
+ "set": "jvs-test-4-ov",
+ "tag": "test-off-wespeaker-given",
+ "method": "offline",
+ "emb": "wespeaker",
+ "numSpeakersGiven": true,
+ "threshold": 0.9,
+ "minEmbSec": 1.0,
+ "cond": {
+  "n_speakers": 4,
+  "conv_sec": 600.0,
+  "gap": [
+   0.2,
+   1.0
+  ],
+  "backchannel": 0.2,
+  "overlap": 0.05,
+  "same_gender": false,
+  "room": true
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "sherpa_onnx": "2.0.4",
+  "git": "e2f8463-dirty"
+ },
+ "convs": 6,
+ "audioMin": 60.5,
+ "rtf": 0.2318,
+ "stages": {
+  "C": {
+   "acc": 0.8541,
+   "bcAcc": 0.4287,
+   "der": 0.2297,
+   "confusion": 0.147,
+   "countOk": 1.0,
+   "perConv": [
+    {
+     "id": "jvs-test-4-ov-00",
+     "sec": 602.3,
+     "acc": 0.9345,
+     "bcAcc": 0.5,
+     "nBackchannel": 24,
+     "der": 0.1564,
+     "miss": 0.0694,
+     "fa": 0.0066,
+     "confusion": 0.0803,
+     "refSec": 492.38,
+     "nRef": 4,
+     "nHyp": 4,
+     "countOk": true
+    },
+    {
+     "id": "jvs-test-4-ov-01",
+     "sec": 607.7,
+     "acc": 0.8564,
+     "bcAcc": 0.25,
+     "nBackchannel": 12,
+     "der": 0.2763,
+     "miss": 0.1118,
+     "fa": 0.0115,
+     "confusion": 0.153,
+     "refSec": 506.23,
+     "nRef": 4,
+     "nHyp": 4,
+     "countOk": true
+    },
+    {
+     "id": "jvs-test-4-ov-02",
+     "sec": 605.4,
+     "acc": 0.7208,
+     "bcAcc": 0.2857,
+     "nBackchannel": 14,
+     "der": 0.3319,
+     "miss": 0.0606,
+     "fa": 0.0142,
+     "confusion": 0.2571,
+     "refSec": 491.14,
+     "nRef": 4,
+     "nHyp": 4,
+     "countOk": true
+    },
+    {
+     "id": "jvs-test-4-ov-03",
+     "sec": 601.2,
+     "acc": 0.8981,
+     "bcAcc": 0.4118,
+     "nBackchannel": 17,
+     "der": 0.1804,
+     "miss": 0.05,
+     "fa": 0.0094,
+     "confusion": 0.1209,
+     "refSec": 501.91,
+     "nRef": 4,
+     "nHyp": 4,
+     "countOk": true
+    },
+    {
+     "id": "jvs-test-4-ov-04",
+     "sec": 606.0,
+     "acc": 0.9065,
+     "bcAcc": 0.5,
+     "nBackchannel": 10,
+     "der": 0.1784,
+     "miss": 0.0746,
+     "fa": 0.0055,
+     "confusion": 0.0983,
+     "refSec": 511.4,
+     "nRef": 4,
+     "nHyp": 4,
+     "countOk": true
+    },
+    {
+     "id": "jvs-test-4-ov-05",
+     "sec": 607.7,
+     "acc": 0.8085,
+     "bcAcc": 0.625,
+     "nBackchannel": 16,
+     "der": 0.256,
+     "miss": 0.0763,
+     "fa": 0.0054,
+     "confusion": 0.1743,
+     "refSec": 504.39,
+     "nRef": 4,
+     "nHyp": 4,
+     "countOk": true
+    }
+   ]
+  }
+ }
+}

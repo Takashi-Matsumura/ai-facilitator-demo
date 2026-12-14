@@ -1,0 +1,145 @@
+{
+ "set": "jvs-dev-2-same",
+ "tag": "dev-on-wespeaker-t0.7",
+ "method": "online",
+ "emb": "wespeaker",
+ "numSpeakersGiven": false,
+ "threshold": 0.7,
+ "minEmbSec": 1.0,
+ "cond": {
+  "n_speakers": 2,
+  "conv_sec": 600.0,
+  "gap": [
+   0.2,
+   1.0
+  ],
+  "backchannel": 0.0,
+  "overlap": 0.0,
+  "same_gender": true,
+  "room": true
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "sherpa_onnx": "2.0.4",
+  "git": "e2f8463-dirty"
+ },
+ "convs": 3,
+ "audioMin": 30.3,
+ "rtf": 0.0471,
+ "stages": {
+  "A": {
+   "acc": 0.878,
+   "bcAcc": null,
+   "der": 0.2415,
+   "confusion": 0.144,
+   "countOk": 0.0,
+   "perConv": [
+    {
+     "id": "jvs-dev-2-same-00",
+     "sec": 606.3,
+     "acc": 0.9319,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.2289,
+     "miss": 0.1101,
+     "fa": 0.0001,
+     "confusion": 0.1187,
+     "refSec": 511.6,
+     "nRef": 2,
+     "nHyp": 8,
+     "countOk": false
+    },
+    {
+     "id": "jvs-dev-2-same-01",
+     "sec": 607.0,
+     "acc": 0.9515,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.1551,
+     "miss": 0.0855,
+     "fa": 0.0002,
+     "confusion": 0.0694,
+     "refSec": 521.02,
+     "nRef": 2,
+     "nHyp": 8,
+     "countOk": false
+    },
+    {
+     "id": "jvs-dev-2-same-02",
+     "sec": 603.6,
+     "acc": 0.7507,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.3432,
+     "miss": 0.0967,
+     "fa": 0.0001,
+     "confusion": 0.2464,
+     "refSec": 506.5,
+     "nRef": 2,
+     "nHyp": 8,
+     "countOk": false
+    }
+   ]
+  },
+  "B": {
+   "acc": 0.3033,
+   "bcAcc": null,
+   "der": 0.795,
+   "confusion": 0.6975,
+   "countOk": 0.0,
+   "perConv": [
+    {
+     "id": "jvs-dev-2-same-00",
+     "sec": 606.3,
+     "acc": 0.2762,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.835,
+     "miss": 0.1101,
+     "fa": 0.0001,
+     "confusion": 0.7248,
+     "refSec": 511.6,
+     "nRef": 2,
+     "nHyp": 132,
+     "countOk": false
+    },
+    {
+     "id": "jvs-dev-2-same-01",
+     "sec": 607.0,
+     "acc": 0.5513,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.6237,
+     "miss": 0.0855,
+     "fa": 0.0002,
+     "confusion": 0.538,
+     "refSec": 521.02,
+     "nRef": 2,
+     "nHyp": 89,
+     "countOk": false
+    },
+    {
+     "id": "jvs-dev-2-same-02",
+     "sec": 603.6,
+     "acc": 0.0823,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.9308,
+     "miss": 0.0967,
+     "fa": 0.0001,
+     "confusion": 0.8339,
+     "refSec": 506.5,
+     "nRef": 2,
+     "nHyp": 153,
+     "countOk": false
+    }
+   ]
+  }
+ },
+ "embMs": {
+  "p50": 101.7,
+  "p90": 208.0,
+  "max": 533.6
+ }
+}
