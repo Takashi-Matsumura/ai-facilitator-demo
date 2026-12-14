@@ -8,6 +8,10 @@ mlx-whisper（large-v3-turbo）で文字起こしする。確定した発話は�
 
 文字は 2 段構えで返す。速報は 0.3 秒の無音で区切ってすぐ返し、清書は 1.2 秒の無音で文の終わりと判断してから
 聞き直し、該当する速報を置き換える（`TWO_PASS=0` で速報だけになる）。
+話者は、会議中は速報の区間ごとに CAM++ で声の特徴を取って付け（`speaker.py`）、停止後に会議全体の音声で
+付け直す（区切りは pyannote segmentation 3.0、まとめ直しは CAM++。`eval/run_diar.py` の hybrid と同じ規則）。
+付け直しのため、停止までの音声をメモリにだけ持ち（60 分で約 230MB、上限 90 分）、付け直したらすぐ捨てる。
+計算は音声の約 0.06 倍（60 分で約 4 分）。画面で参加者数を入れると、その人数で分ける（空欄なら推定）。
 比較モードでは、停止後にセッションの音声全体を文脈ありで文字起こしし直し、リアルタイムの結果と並べる（`compare.py`。検証用）。
 
 画面では、マイクのほか、Chrome / Edge のタブ共有で YouTube などのタブの音声を取り込める
@@ -20,7 +24,7 @@ mlx-whisper（large-v3-turbo）で文字起こしする。確定した発話は�
 ## 起動
 
 ```sh
-# 初回のみ：モデル（whisper / ruri / Qwen / CAM++）を取得（このときだけ Hugging Face に接続する）
+# 初回のみ：モデル（whisper / ruri / Qwen / CAM++ / pyannote segmentation）を取得（このときだけ Hugging Face に接続する）
 HF_HUB_OFFLINE=0 uv run python server.py   # "model ready" が出たら Ctrl+C
 
 # 通常の起動
@@ -66,4 +70,6 @@ uv run python eval/relevance_eval.py --dist                 # 類似度の分布
 | `TOPIC` | `1`（`0` で「何について話しているか」の更新を無効化） |
 | `SPEAKER` | `1`（`0` で話者の区別を無効化し、CAM++ を読み込まない） |
 | `SPEAKER_THRESHOLD` | `0.6`（同じ話者とみなす声の特徴の類似度の下限。JVS の模擬会話の dev で選定） |
+| `RELABEL` | `1`（`0` で会議後の話者の付け直しを無効化し、音声を保持しない） |
+| `RELABEL_MAX_MIN` | `90`（付け直しのためにメモリに持つ音声の上限（分）。超えた分は会議中の話者のまま） |
 | `ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001` |

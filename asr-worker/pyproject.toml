@@ -7,6 +7,7 @@ dependencies = [
     "mlx-lm>=0.32.2",
     "mlx-whisper>=0.4.3",
     "numpy>=2.5.5",
+    "scipy>=1.18.1",
     "sentence-transformers>=6.3.0",
     "sherpa-onnx>=2.0.4",
     "silero-vad>=6.3",

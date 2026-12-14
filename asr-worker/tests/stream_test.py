@@ -45,7 +45,7 @@ def synth(voice: str, text: str) -> np.ndarray:
         return sf.read(wav, dtype="float32")[0]
 
 
-async def main(url: str, speed: float, agenda: str, compare: bool):
+async def main(url: str, speed: float, agenda: str, compare: bool, num_speakers: int | None):
     gap = np.zeros(int(SR * GAP_SEC), dtype=np.float32)
     parts, ends, t = [gap], [], len(gap)
     for voice, text in LINES:
@@ -57,7 +57,8 @@ async def main(url: str, speed: float, agenda: str, compare: bool):
     audio = np.concatenate(parts)
 
     async with websockets.connect(url, origin="http://localhost:3000") as ws:
-        await ws.send(json.dumps({"type": "config", "agenda": agenda, "compare": compare}))
+        await ws.send(json.dumps({"type": "config", "agenda": agenda, "compare": compare,
+                                  "numSpeakers": num_speakers}))
         ready = json.loads(await ws.recv())
         assert ready["type"] == "ready", ready
         print("ready:", ready)
@@ -99,7 +100,15 @@ async def main(url: str, speed: float, agenda: str, compare: bool):
                     print(f"  {now:5.2f}s COMPARE [{m['name']}] {body}")
                 elif m["type"] == "compare_done":
                     print(f"  {now:5.2f}s COMPARE 完了")
-                elif m["type"] == "error":
+                elif m["type"] == "relabel_start":
+                    print(f"  {now:5.2f}s RELABEL 開始（音声 {m['audioSec']}s）")
+                elif m["type"] == "relabel_progress":
+                    print(f"  {now:5.2f}s RELABEL {m['phase']} {m['done']}/{m['total']}")
+                elif m["type"] == "relabel":
+                    print(f"  {now:5.2f}s RELABEL 完了（{m['numSpeakers']} 人, {m['elapsedSec']}s）")
+                    for u in m["utterances"]:
+                        print(f"           {u['id']}: 話者 {'・'.join(str(k + 1) for k in u['speakers'])}")
+                elif m["type"] in ("relabel_error", "error"):
                     print("  ERROR", m["message"])
 
         rd = asyncio.create_task(reader())
@@ -130,5 +139,6 @@ if __name__ == "__main__":
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--no-agenda", action="store_true")
     ap.add_argument("--compare", action="store_true", help="比較モード（停止後に清書と比べる）")
+    ap.add_argument("--num-speakers", type=int, default=None, help="参加者数（会議後の話者の付け直しに使う）")
     args = ap.parse_args()
-    asyncio.run(main(args.url, args.speed, "" if args.no_agenda else AGENDA, args.compare))
+    asyncio.run(main(args.url, args.speed, "" if args.no_agenda else AGENDA, args.compare, args.num_speakers))
