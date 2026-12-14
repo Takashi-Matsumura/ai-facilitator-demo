@@ -16,6 +16,7 @@ dependencies = [
 dev = [
     "mlx-audio>=0.6.10",
     "pyarrow>=26.0.1",
+    "sherpa-onnx>=2.0.4",
     "soundfile>=0.14.0",
     "websockets>=17.4",
 ]

@@ -1,0 +1,86 @@
+{
+ "set": "jvs-dev-2-room",
+ "tag": "dev-off-wespeaker-t0.3",
+ "method": "offline",
+ "emb": "wespeaker",
+ "numSpeakersGiven": false,
+ "threshold": 0.3,
+ "minEmbSec": 1.0,
+ "cond": {
+  "n_speakers": 2,
+  "conv_sec": 600.0,
+  "gap": [
+   0.2,
+   1.0
+  ],
+  "backchannel": 0.0,
+  "overlap": 0.0,
+  "same_gender": false,
+  "room": true
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "sherpa_onnx": "2.0.4",
+  "git": "e2f8463-dirty"
+ },
+ "convs": 3,
+ "audioMin": 30.3,
+ "rtf": 0.3689,
+ "stages": {
+  "C": {
+   "acc": 0.0989,
+   "bcAcc": null,
+   "der": 0.9373,
+   "confusion": 0.8218,
+   "countOk": 0.0,
+   "perConv": [
+    {
+     "id": "jvs-dev-2-room-00",
+     "sec": 607.4,
+     "acc": 0.0899,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.9526,
+     "miss": 0.0357,
+     "fa": 0.03,
+     "confusion": 0.8869,
+     "refSec": 512.61,
+     "nRef": 2,
+     "nHyp": 83,
+     "countOk": false
+    },
+    {
+     "id": "jvs-dev-2-room-01",
+     "sec": 607.0,
+     "acc": 0.071,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.961,
+     "miss": 0.1424,
+     "fa": 0.0146,
+     "confusion": 0.804,
+     "refSec": 503.85,
+     "nRef": 2,
+     "nHyp": 75,
+     "countOk": false
+    },
+    {
+     "id": "jvs-dev-2-room-02",
+     "sec": 602.5,
+     "acc": 0.1359,
+     "bcAcc": null,
+     "nBackchannel": 0,
+     "der": 0.8985,
+     "miss": 0.1119,
+     "fa": 0.0127,
+     "confusion": 0.7738,
+     "refSec": 509.71,
+     "nRef": 2,
+     "nHyp": 46,
+     "countOk": false
+    }
+   ]
+  }
+ }
+}
