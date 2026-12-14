@@ -14,9 +14,14 @@ Silero VAD で発話区間を切り出して mlx-whisper (large-v3-turbo) で文
     {"type":"vad","speaking":true|false}
     {"type":"partial","id":n,"text":"..."}
     {"type":"final","id":n,"text":"...","startSec":t,"audioSec":x,"latencySec":y}   ※速報
-    {"type":"clean","id":m,"replaces":[n,...],"text":"...","startSec":t,"audioSec":x,"latencySec":y}
+    {"type":"speaker","id":n,"speaker":k}   ※速報 n の話者（0 始まり。話者の区別が有効で、0.4 秒以上の区間のみ）
+    {"type":"clean","id":m,"replaces":[n,...],"text":"...","startSec":t,"audioSec":x,"latencySec":y,
+     "speaker":k|null,"speakers":[k,...]}
      ※清書（2 段構えが有効なとき）。replaces の速報を、この清書 1 件で置き換える。
-       id は速報とは別の連番。latencySec は清書の区切りが決まってから結果が出るまでの秒数
+       id は速報とは別の連番。latencySec は清書の区切りが決まってから結果が出るまでの秒数。
+       話者の区別が有効なときは、置き換えた速報のうち最も長く話した人を speaker に、
+       区間に入っている全員を話した順に speakers に入れる。
+       清書の区間は話者の変わり目で分けない（分けると区間が増えて精度と遅れが悪化した。eval の s7-spk）
     {"type":"label","id":n,"label":"topic|chat|progress|backchannel","kind":...,"agenda":i,
      "score":s,"stage":"A|B|C","latencyMs":z}   ※議題が入力されているときのみ
     {"type":"topic","title":"...","current":"...","summary":"...","keywords":[...],
@@ -50,6 +55,7 @@ from silero_vad import VADIterator, load_silero_vad  # noqa: E402
 from relevance import EMBED_MODEL, LLM_MODEL, Models, RelevanceClassifier  # noqa: E402
 from topic import TopicTracker  # noqa: E402
 import compare  # noqa: E402
+import speaker as spk
 
 log = logging.getLogger("asr-worker")
 TRACE = os.environ.get("ASR_TRACE") == "1"  # 推論の待ち時間と実行時間をログに出す（検証用）
@@ -89,6 +95,8 @@ RELEVANCE_LO = float(os.environ.get("RELEVANCE_LO", "0.79"))
 MAX_COMPARE_SEC = 20 * 60
 # 「何について話しているか」の更新
 TOPIC_ENABLED = os.environ.get("TOPIC", "1") != "0"
+# 会議中の話者の区別（段階 A）
+SPEAKER_ENABLED = os.environ.get("SPEAKER", "1") != "0"
 
 MODEL_REPO = os.environ.get("ASR_MODEL", "mlx-community/whisper-large-v3-turbo")
 ALLOWED_ORIGINS = set(
@@ -140,6 +148,8 @@ def quietest_chunk(probs: list[float], lo: int) -> int | None:
 
 # mlx の推論は 1 本のスレッドに直列化する（同時実行させない）
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
+# 声の特徴（CPU）は別のスレッドで計算し、文字起こしの順番待ちに入れない
+speaker_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="speaker")
 vad_model = load_silero_vad()
 # Silero VAD は内部状態を持つので、清書の区切りには別のインスタンスを使う
 clean_vad_model = load_silero_vad() if TWO_PASS else None
@@ -166,6 +176,7 @@ def transcribe(audio: np.ndarray, prompt: str | None) -> str:
 
 
 llm_models: Models | None = None
+embedder: spk.Embedder | None = None
 
 
 def _load_relevance() -> Models:
@@ -199,8 +210,17 @@ async def lifespan(_app: FastAPI):
         llm_models = await asyncio.get_running_loop().run_in_executor(executor, _load_relevance)
         log.info("llm ready: relevance=%s (mode=%s hi=%s lo=%s) topic=%s (%.1fs)", RELEVANCE_ENABLED,
                  RELEVANCE_MODE, RELEVANCE_HI, RELEVANCE_LO, TOPIC_ENABLED, time.perf_counter() - t0)
+    if SPEAKER_ENABLED:
+        global embedder
+        t0 = time.perf_counter()
+        try:
+            embedder = await asyncio.get_running_loop().run_in_executor(speaker_executor, spk.load_embedder)
+            log.info("speaker ready: %s threshold=%s (%.1fs)", spk.MODEL_FILE, spk.THRESHOLD, time.perf_counter() - t0)
+        except Exception:  # 未取得（HF_HUB_OFFLINE=1）など。話者の区別なしで動かす
+            log.exception("speaker model unavailable; speaker labels disabled")
     yield
     executor.shutdown(wait=False, cancel_futures=True)
+    speaker_executor.shutdown(wait=False, cancel_futures=True)
 
 
 app = FastAPI(lifespan=lifespan)
@@ -223,6 +243,9 @@ class Session:
         )
         self.topic = TopicTracker(llm_models) if TOPIC_ENABLED and llm_models is not None else None
         self.topic_busy = False
+        # 話者の区別（段階 A）。声の特徴はセッションの間だけ持ち、保存しない
+        self.speakers = spk.SpeakerTracker() if embedder is not None else None
+        self.fast_speaker: dict[int, int] = {}  # 速報の id → 話者（清書の話者の決定に使う）
         self.samples_fed = 0  # 受け取った音声の長さ（音声上の現在時刻の算出用）
         self.vad_pos = 0  # VAD に通し終えた音声の長さ（サンプル数）
         self.vad_tap = ProbTap(vad_model)
@@ -253,6 +276,7 @@ class Session:
         self.next_clean_id = 0
         # まだ清書に置き換えられていない速報の区間：(id, 開始, 終わり)
         self.fast_segs: list[tuple[int, int, int]] = []
+        self.speaker_pending: set[int] = set()  # 声の特徴を計算中の速報の id
 
     async def send(self, msg: dict):
         try:
@@ -385,6 +409,8 @@ class Session:
                                   "audioSec": len(audio) / SR, "latencySec": 0}))
             return
 
+        if self.speakers is not None:
+            self.label_speaker(seg_id, audio)
         t0 = time.perf_counter()
         fut = self.infer(transcribe, audio, self.prompt, kind="fast")
 
@@ -406,6 +432,26 @@ class Session:
 
         self.spawn(run())
         # audio はこのクロージャが終わると参照が切れ、破棄される
+
+    def label_speaker(self, seg_id: int, audio: np.ndarray):
+        """速報の区間の声の特徴を別スレッドで取り、話者を付けて送る。付け方はセッションの順に 1 本ずつ行う。"""
+        self.speaker_pending.add(seg_id)
+        fut = self.loop.run_in_executor(speaker_executor, embedder, audio)
+        seconds = len(audio) / SR
+
+        async def run():
+            try:
+                e = await fut
+                k = self.speakers.assign(e, seconds)
+                self.fast_speaker[seg_id] = k
+                await self.send({"type": "speaker", "id": seg_id, "speaker": k})
+            except Exception:
+                log.exception("speaker embedding failed")
+            finally:
+                self.speaker_pending.discard(seg_id)
+                self.pump_clean()
+
+        self.spawn(run())
 
     def on_final_text(self, key: int, at_sec: float, text: str):
         """画面に残る確定文を、比較モードとまとめの更新に渡す。"""
@@ -460,6 +506,9 @@ class Session:
             idle = self.quiet()
             if not (force or idle or time.monotonic() - detected >= CLEAN_MAX_WAIT_SEC):
                 return
+            if self.speakers is not None and not force and any(
+                    i in self.speaker_pending for i, s, e in self.fast_segs if (s + e) / 2 < end):
+                return  # 話者がまだ決まっていない速報がある（数十 ms で決まり、そのとき呼び直される）
             self.clean_queue.pop(0)
             clean_id = self.next_clean_id
             self.next_clean_id += 1
@@ -470,12 +519,30 @@ class Session:
         text = await fut if fut is not None else ""
         # この清書の区間に中心がある速報を置き換える。速報は清書より先に推論に投入済みなので確定している
         replaces = [i for i, s, e in self.fast_segs if (s + e) / 2 < end]
+        # 置き換える速報の話者のうち、話した時間が最も長い人
+        dur: dict[int, int] = {}
+        for i, s, e in self.fast_segs:
+            if i in replaces and i in self.fast_speaker:
+                k = self.fast_speaker[i]
+                dur[k] = dur.get(k, 0) + e - s
+        speaker = max(dur, key=dur.get) if dur else None
+        order: list[int] = []  # 区間に入っている話者を、話した順に
+        for i, _, _ in sorted((x for x in self.fast_segs if x[0] in replaces), key=lambda x: x[1]):
+            k = self.fast_speaker.get(i)
+            if k is not None and k not in order:
+                order.append(k)
         self.fast_segs = [x for x in self.fast_segs if x[0] not in replaces]
-        await self.send({
+        for i in replaces:
+            self.fast_speaker.pop(i, None)
+        msg = {
             "type": "clean", "id": clean_id, "replaces": replaces, "text": text,
             "startSec": round(start / SR, 2), "audioSec": round(n_samples / SR, 2),
             "latencySec": round(time.monotonic() - detected, 3),
-        })
+        }
+        if self.speakers is not None:
+            msg["speaker"] = speaker
+            msg["speakers"] = order
+        await self.send(msg)
         if text:
             self.on_final_text(clean_id, end / SR, text)
 
@@ -503,6 +570,8 @@ class Session:
             self.finalize(speaking_after=False)
         if self.cseg:
             self.cut_clean(speaking_after=False)
+        while self.speaker_pending:  # 最後の速報の話者が決まってから、清書の話者を決める
+            await asyncio.sleep(0.02)
         self.pump_clean(force=True)
         while self.tasks:
             await asyncio.gather(*list(self.tasks), return_exceptions=True)
@@ -513,6 +582,8 @@ class Session:
         self.vad.reset_states()
         if self.cvad is not None:
             self.cvad.reset_states()
+        if self.speakers is not None:
+            self.speakers.clear()  # 声の特徴はセッションが終わったら捨てる
         if self.compare_buf is not None:
             await self.run_compare()
 
@@ -522,6 +593,8 @@ class Session:
         self.cseg = None
         self.clean_queue.clear()
         self.compare_buf = None
+        if self.speakers is not None:
+            self.speakers.clear()
 
     async def run_compare(self):
         """保持した音声を時間をかけた設定で文字起こしし直し、リアルタイムの結果と並べて送る。"""
@@ -579,11 +652,13 @@ async def ws_endpoint(ws: WebSocket):
             await session.send({
                 "type": "ready", "agenda": agenda, "relevance": session.classifier is not None,
                 "twoPass": TWO_PASS,
+                "speakers": session.speakers is not None,
                 # 画面に表示する、このワーカーが使っているモデル（判定が無効なら null）
                 "models": {
                     "asr": MODEL_REPO,
                     "embedding": EMBED_MODEL if RELEVANCE_ENABLED and llm_models is not None else None,
                     "llm": LLM_MODEL if llm_models is not None else None,
+                    "speaker": spk.MODEL_NAME if embedder is not None else None,
                 },
             })
             log.info("session started (agenda: %d items, compare: %s, two-pass: %s)", len(agenda),

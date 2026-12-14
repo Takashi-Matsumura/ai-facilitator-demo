@@ -20,7 +20,7 @@ mlx-whisper（large-v3-turbo）で文字起こしする。確定した発話は�
 ## 起動
 
 ```sh
-# 初回のみ：モデル（whisper / ruri / Qwen）を取得（このときだけ Hugging Face に接続する）
+# 初回のみ：モデル（whisper / ruri / Qwen / CAM++）を取得（このときだけ Hugging Face に接続する）
 HF_HUB_OFFLINE=0 uv run python server.py   # "model ready" が出たら Ctrl+C
 
 # 通常の起動
@@ -64,4 +64,6 @@ uv run python eval/relevance_eval.py --dist                 # 類似度の分布
 | `PARTIAL_EVERY_SEC` | `2.0`（話している途中の文字を更新する間隔） |
 | `ASR_TRACE` | `0`（`1` で推論ごとの待ち時間と実行時間をログに出す。検証用） |
 | `TOPIC` | `1`（`0` で「何について話しているか」の更新を無効化） |
+| `SPEAKER` | `1`（`0` で話者の区別を無効化し、CAM++ を読み込まない） |
+| `SPEAKER_THRESHOLD` | `0.6`（同じ話者とみなす声の特徴の類似度の下限。JVS の模擬会話の dev で選定） |
 | `ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001` |

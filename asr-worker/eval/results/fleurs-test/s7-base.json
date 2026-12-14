@@ -1,0 +1,133 @@
+{
+ "set": "fleurs-test",
+ "tag": "s7-base",
+ "pipeline": "realtime",
+ "config": {
+  "model": "mlx-community/whisper-large-v3-turbo",
+  "min_silence_ms": 300,
+  "preroll_sec": 0.3,
+  "max_segment_sec": 10.0,
+  "min_segment_sec": 0.4,
+  "partial_every_sec": 2.0,
+  "partials": true,
+  "vad_threshold": 0.5,
+  "prompt_prev_chars": 0,
+  "fallback": false,
+  "fallback_partials": true,
+  "loop_cut": true,
+  "clean_min_silence_ms": 1200,
+  "clean_max_segment_sec": 25.0,
+  "clean_model": "",
+  "clean_schedule": "quiet",
+  "clean_max_wait_sec": 6.0,
+  "clean_onset_sec": 1.5,
+  "clean_cut_at_fast": true,
+  "fast_cut_from_sec": 5.0,
+  "trim_hallu": true,
+  "speaker_split": false
+ },
+ "env": {
+  "machine": "arm64",
+  "mac": "27.2.1",
+  "python": "3.13.12",
+  "mlx_whisper": "0.4.3",
+  "silero_vad": "6.3",
+  "git": "ec2c487+dirty"
+ },
+ "streams": 6,
+ "audioMin": 30.7,
+ "total": {
+  "refLen": 6764,
+  "sub": 261,
+  "del": 104,
+  "ins": 52,
+  "cer": 0.0616
+ },
+ "rtf": 0.234,
+ "latency": {
+  "segments": 145,
+  "forcedSplits": 1,
+  "p50": 1.771,
+  "p90": 1.942,
+  "max": 8.902,
+  "within1.5s": 0.007,
+  "within10s": 1.0,
+  "firstTextP50": null
+ },
+ "fast": {
+  "total": {
+   "refLen": 6764,
+   "sub": 315,
+   "del": 135,
+   "ins": 80,
+   "cer": 0.0784
+  },
+  "p50": 0.826,
+  "p90": 1.201,
+  "within1.5s": 0.934,
+  "firstTextP50": 2.431
+ },
+ "wallSec": 444.2,
+ "perStream": [
+  {
+   "id": "fleurs-test-00",
+   "sec": 302.7,
+   "refLen": 1115,
+   "sub": 50,
+   "del": 29,
+   "ins": 2,
+   "cer": 0.0726,
+   "computeSec": 62.23
+  },
+  {
+   "id": "fleurs-test-01",
+   "sec": 302.7,
+   "refLen": 1140,
+   "sub": 45,
+   "del": 11,
+   "ins": 6,
+   "cer": 0.0544,
+   "computeSec": 66.2
+  },
+  {
+   "id": "fleurs-test-02",
+   "sec": 311.0,
+   "refLen": 1097,
+   "sub": 37,
+   "del": 8,
+   "ins": 11,
+   "cer": 0.051,
+   "computeSec": 67.95
+  },
+  {
+   "id": "fleurs-test-03",
+   "sec": 311.3,
+   "refLen": 1167,
+   "sub": 53,
+   "del": 35,
+   "ins": 18,
+   "cer": 0.0908,
+   "computeSec": 81.46
+  },
+  {
+   "id": "fleurs-test-04",
+   "sec": 305.4,
+   "refLen": 1094,
+   "sub": 30,
+   "del": 16,
+   "ins": 3,
+   "cer": 0.0448,
+   "computeSec": 75.7
+  },
+  {
+   "id": "fleurs-test-05",
+   "sec": 311.8,
+   "refLen": 1151,
+   "sub": 46,
+   "del": 5,
+   "ins": 12,
+   "cer": 0.0547,
+   "computeSec": 78.2
+  }
+ ]
+}

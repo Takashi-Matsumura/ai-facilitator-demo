@@ -76,9 +76,12 @@ async def main(url: str, speed: float, agenda: str, compare: bool):
                     finals.append((m, now))
                     print(f"  {now:5.2f}s FINAL  #{m['id']}: {m['text']}  "
                           f"(音声 {m['audioSec']}s / 文字起こし {m['latencySec']}s)")
+                elif m["type"] == "speaker":
+                    print(f"  {now:5.2f}s SPEAKER #{m['id']}: 話者 {m['speaker'] + 1}")
                 elif m["type"] == "clean":
                     cleans.append((m, now))
-                    print(f"  {now:5.2f}s CLEAN  #{m['id']} (速報 {m['replaces']} を置換): {m['text']}  "
+                    who = f" [話者 {'・'.join(str(k + 1) for k in m['speakers'])}]" if m.get("speakers") else ""
+                    print(f"  {now:5.2f}s CLEAN  #{m['id']}{who} (速報 {m['replaces']} を置換): {m['text']}  "
                           f"(音声 {m['audioSec']}s / 区切れてから {m['latencySec']}s)")
                 elif m["type"] == "label":
                     kind = f"/{m['kind']}" if m["kind"] else ""

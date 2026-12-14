@@ -43,6 +43,7 @@ dependencies = [
     { name = "mlx-whisper" },
     { name = "numpy" },
     { name = "sentence-transformers" },
+    { name = "sherpa-onnx" },
     { name = "silero-vad" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -51,7 +52,6 @@ dependencies = [
 dev = [
     { name = "mlx-audio" },
     { name = "pyarrow" },
-    { name = "sherpa-onnx" },
     { name = "soundfile" },
     { name = "websockets" },
 ]
@@ -63,6 +63,7 @@ requires-dist = [
     { name = "mlx-whisper", specifier = ">=0.4.3" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "sentence-transformers", specifier = ">=6.3.0" },
+    { name = "sherpa-onnx", specifier = ">=2.0.4" },
     { name = "silero-vad", specifier = ">=6.3" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.56.0" },
 ]
@@ -71,7 +72,6 @@ requires-dist = [
 dev = [
     { name = "mlx-audio", specifier = ">=0.6.10" },
     { name = "pyarrow", specifier = ">=26.0.1" },
-    { name = "sherpa-onnx", specifier = ">=2.0.4" },
     { name = "soundfile", specifier = ">=0.14.0" },
     { name = "websockets", specifier = ">=17.4" },
 ]
