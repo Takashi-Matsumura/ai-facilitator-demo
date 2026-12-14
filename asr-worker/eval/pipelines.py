@@ -12,6 +12,7 @@ Offline は比較モード（compare.py）の「清書」：音声全体を文�
 
 from __future__ import annotations
 
+import itertools
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -70,6 +71,9 @@ class RealtimeConfig:
     fast_cut_from_sec: float = 0.0
     # 文中・文末に紛れた定型の幻覚（「ご視聴ありがとうございました」など）を取り除く
     trim_hallu: bool = False
+    # 速報の区間ごとに CAM++ で話者を付け（段階 A）、清書の区間を話者の変わり目で分ける（検証用。アプリでは使わない）。
+    # test で清書の区間が増え、精度と遅れが悪化した（s7-spk）。声の特徴は別スレッドの計算とみなし、ワーカーの時間に数えない
+    speaker_split: bool = False
 
 
 @dataclass
@@ -262,6 +266,18 @@ def _segs_out(segs: list[Segment]) -> list[dict]:
     return [asdict(s) | {"latency": round(s.latency, 3)} for s in segs]
 
 
+_EMBEDDER = None
+
+
+def _speaker_embedder():
+    global _EMBEDDER
+    if _EMBEDDER is None:
+        import speaker
+
+        _EMBEDDER = speaker.load_embedder()
+    return _EMBEDDER
+
+
 def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
     """速報（server.py の方式）。cfg.clean_min_silence_ms > 0 なら、同じワーカーで清書（長めの無音で区切り、
     途中結果なし）も並行して行う 2 段構えになり、"text" は清書、"fastText" は速報の結果になる。"""
@@ -285,11 +301,24 @@ def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
     def transcribe(now: float, a: np.ndarray, fallback: bool):
         return w.run(now, whisper_segment, a, cfg.model, prompt(), fallback, cfg.trim_hallu, cfg.loop_cut)
 
+    tracker, embed = None, None
+    if cfg.speaker_split:
+        import sys
+        from pathlib import Path
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        import speaker  # asr-worker/speaker.py（アプリと同じ規則）
+
+        tracker, embed = speaker.SpeakerTracker(), _speaker_embedder()
+    fast_spk: list[tuple[float, float, int]] = []  # 速報の区間（開始、終わり、話者）
+
     def finalize(now: float, ev):
         nonlocal first_text
         _, a, start, speech_end, forced = ev
         if len(a) < cfg.min_segment_sec * SR:
             return
+        if tracker is not None:
+            fast_spk.append((start, speech_end if forced else now, tracker.assign(embed(a), len(a) / SR)))
         done, dur, text = transcribe(now, a, cfg.fallback)
         if text:
             finals_text.append(text)
@@ -303,13 +332,29 @@ def run_realtime(audio: np.ndarray, cfg: RealtimeConfig) -> dict:
         lo = start + cfg.min_segment_sec
         return max((e for e in fast_ends if lo < e < now), default=None)
 
+    def speaker_cuts(start: float, end: float) -> list[float]:
+        """清書の区間 [start, end) の中で、速報の話者が変わる位置（前の速報の終わり）。"""
+        segs = sorted(x for x in fast_spk if start <= (x[0] + x[1]) / 2 < end)
+        return [e0 for (_, e0, k0), (_, _, k1) in itertools.pairwise(segs)
+                if k0 != k1 and start + cfg.min_segment_sec < e0 < end]
+
     def finalize_clean(now: float, ev, detected: float):
         _, a, start, speech_end, forced = ev
         if len(a) < cfg.min_segment_sec * SR:
             return
-        done, dur, text = w.run(now, whisper_segment, a, cfg.clean_model or cfg.model, None, cfg.fallback,
-                                cfg.trim_hallu, cfg.loop_cut)
-        csegs.append(Segment(start, speech_end, detected, done, None, text, forced, dur))
+        end = start + len(a) / SR
+        cuts = speaker_cuts(start, end) if tracker is not None else []
+        bounds = [start, *cuts, end]
+        for i, (s0, s1) in enumerate(itertools.pairwise(bounds)):
+            part = a[round((s0 - start) * SR):round((s1 - start) * SR)]
+            if len(part) < cfg.min_segment_sec * SR:
+                continue
+            last = i == len(bounds) - 2
+            done, dur, text = w.run(now, whisper_segment, part, cfg.clean_model or cfg.model, None, cfg.fallback,
+                                    cfg.trim_hallu, cfg.loop_cut)
+            # 分けた前側の区間は、話し終わり = 分けた位置とする（遅れは区切れた時刻から測るので変わらない）
+            csegs.append(Segment(s0, speech_end if last else s1, detected, done, None, text,
+                                 forced if last else False, dur))
 
     def pump_clean(now: float):
         while clean_queue:

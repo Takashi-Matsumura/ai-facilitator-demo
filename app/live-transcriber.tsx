@@ -22,9 +22,11 @@ type Utterance = {
   stage: Stage;
   latencySec?: number;
   before?: string; // 清書のみ：置き換えた速報の文字（差分の表示用）
+  speaker?: number; // 話者の番号（0 始まり）。会議中にその場で付けたもので、後から変わることがある
+  speakers?: number[]; // 清書のみ：区間に入っている話者（話した順）。清書は話者の変わり目で分けないため
 };
 
-type Models = { asr: string; embedding: string | null; llm: string | null };
+type Models = { asr: string; embedding: string | null; llm: string | null; speaker?: string | null };
 
 type Topic = {
   title: string;
@@ -40,11 +42,15 @@ type Topic = {
 type Status = "idle" | "connecting" | "recording" | "stopping" | "error";
 
 type ServerMessage =
-  | { type: "ready"; models: Models; twoPass?: boolean }
+  | { type: "ready"; models: Models; twoPass?: boolean; speakers?: boolean }
   | { type: "vad"; speaking: boolean }
   | { type: "partial"; id: number; text: string }
   | { type: "final"; id: number; text: string; startSec: number; audioSec: number; latencySec: number }
-  | { type: "clean"; id: number; replaces: number[]; text: string; startSec: number; audioSec: number; latencySec: number }
+  | { type: "speaker"; id: number; speaker: number }
+  | {
+      type: "clean"; id: number; replaces: number[]; text: string; startSec: number; audioSec: number;
+      latencySec: number; speaker?: number | null; speakers?: number[];
+    }
   | ({ type: "topic" } & Topic)
   | { type: "label" } // 議題が空のときは届かない（議題関連度の判定は現在使っていない）
   | { type: "compare_start"; audioSec: number; truncated: boolean; realtime: string; configs: CompareConfig[] }
@@ -66,6 +72,33 @@ const STAGE_BADGE: Record<Stage, { label: string; className: string }> = {
   fast: { label: "速報", className: "border border-zinc-300 text-zinc-500 dark:border-zinc-700 dark:text-zinc-400" },
   clean: { label: "清書", className: "bg-zinc-800 text-white dark:bg-zinc-200 dark:text-black" },
 };
+
+// 話者ごとの色（9 人目以降は繰り返す）
+const SPEAKER_CLASS = [
+  "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300",
+  "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
+  "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300",
+  "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300",
+  "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300",
+  "bg-lime-100 text-lime-800 dark:bg-lime-950 dark:text-lime-300",
+  "bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300",
+  "bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300",
+];
+
+function SpeakerChips({ speakers }: { speakers: number[] }) {
+  return (
+    <span className="flex flex-wrap gap-0.5 justify-self-start" title="会議中に声の特徴から付けた話者（目安）">
+      {speakers.map((k) => (
+        <span
+          key={k}
+          className={`whitespace-nowrap rounded px-1 text-[11px] leading-5 ${SPEAKER_CLASS[k % SPEAKER_CLASS.length]}`}
+        >
+          話者{k + 1}
+        </span>
+      ))}
+    </span>
+  );
+}
 
 // "mlx-community/whisper-large-v3-turbo" → "whisper-large-v3-turbo"（完全な名前は title で表示）
 const shortName = (repo: string) => repo.split("/").pop() ?? repo;
@@ -94,14 +127,19 @@ function DiffText({ before, after }: { before: string; after: string }) {
   );
 }
 
-function UtteranceRow({ u, twoPass, showDiff }: { u: Utterance; twoPass: boolean; showDiff: boolean }) {
+function UtteranceRow({
+  u, twoPass, showDiff, speakers,
+}: { u: Utterance; twoPass: boolean; showDiff: boolean; speakers: boolean }) {
   const badge = STAGE_BADGE[u.stage];
   const limit = u.stage === "clean" ? CLEAN_LIMIT_SEC : FAST_LIMIT_SEC;
   const slow = u.latencySec !== undefined && u.latencySec > limit;
   const changed = u.before !== undefined && u.before !== u.text;
   return (
-    <li className="grid grid-cols-[3rem_2.5rem_1fr_4.5rem] items-baseline gap-2 border-b border-zinc-100 py-1.5 last:border-0 dark:border-zinc-900">
+    <li
+      className={`grid ${speakers ? "grid-cols-[3rem_3.5rem_2.5rem_1fr_4.5rem]" : "grid-cols-[3rem_2.5rem_1fr_4.5rem]"} items-baseline gap-2 border-b border-zinc-100 py-1.5 last:border-0 dark:border-zinc-900`}
+    >
       <span className="font-mono text-xs tabular-nums text-zinc-400">{u.startSec !== undefined ? mmss(u.startSec) : ""}</span>
+      {speakers && <SpeakerChips speakers={u.speakers ?? (u.speaker !== undefined ? [u.speaker] : [])} />}
       {twoPass ? (
         <span className={`justify-self-start rounded px-1 text-[11px] leading-5 ${badge.className}`}>{badge.label}</span>
       ) : (
@@ -152,6 +190,7 @@ export default function LiveTranscriber() {
   const [utterances, setUtterances] = useState<Utterance[]>([]);
   const [models, setModels] = useState<Models | null>(null);
   const [twoPass, setTwoPass] = useState(false);
+  const [speakers, setSpeakers] = useState(false);
   const [topic, setTopic] = useState<Topic | null>(null);
   const [compareMode, setCompareMode] = useState(false);
   const [compare, setCompare] = useState<CompareState | null>(null);
@@ -164,6 +203,8 @@ export default function LiveTranscriber() {
 
   // 清書の差分と書き換え量を出すため、確定した速報の文字を id ごとに控えておく（画面には出さない）
   const fastTextRef = useRef(new Map<number, string>());
+  // 速報の話者は文字より先に届くことがあるので、id ごとに控えておく
+  const fastSpeakerRef = useRef(new Map<number, number>());
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<Audio | null>(null);
@@ -204,7 +245,7 @@ export default function LiveTranscriber() {
     setUtterances((prev) => {
       const i = prev.findIndex((u) => u.key === key);
       if (stage === "fast" && !text) return i === -1 ? prev : prev.filter((u) => u.key !== key);
-      const next: Utterance = { key, text, stage, startSec, latencySec };
+      const next: Utterance = { key, text, stage, startSec, latencySec, speaker: fastSpeakerRef.current.get(id) };
       if (i === -1) return [...prev, next];
       if (prev[i].stage !== "partial") return prev; // 確定後に遅れて届いた途中結果は無視
       const copy = prev.slice();
@@ -216,7 +257,10 @@ export default function LiveTranscriber() {
   /** 清書で、対応する速報をまとめて置き換える。 */
   function applyClean(m: Extract<ServerMessage, { type: "clean" }>) {
     const before = m.replaces.map((id) => fastTextRef.current.get(id) ?? "").join("");
-    m.replaces.forEach((id) => fastTextRef.current.delete(id));
+    m.replaces.forEach((id) => {
+      fastTextRef.current.delete(id);
+      fastSpeakerRef.current.delete(id);
+    });
     if (m.text) {
       const chars = normalizeForCer(m.text).length;
       const edits = Math.round((cer(m.text, before) ?? 0) * chars);
@@ -237,6 +281,8 @@ export default function LiveTranscriber() {
       const next: Utterance = {
         key: `c${m.id}`, text: m.text, stage: "clean", startSec: m.startSec, latencySec: m.latencySec,
         before: m.replaces.length ? before : undefined,
+        speaker: m.speaker ?? undefined,
+        speakers: m.speakers,
       };
       // 置き換えた速報の位置に入れる。対応する速報がなければ、開始時刻の順に入れる
       const at = first !== -1
@@ -255,6 +301,7 @@ export default function LiveTranscriber() {
       case "ready":
         setModels(m.models);
         setTwoPass(m.twoPass === true);
+        setSpeakers(m.speakers === true);
         setStatus("recording");
         setStartedAt(Date.now());
         setNow(Date.now());
@@ -272,6 +319,12 @@ export default function LiveTranscriber() {
         }
         upsertFast(m.id, m.text, "fast", m.startSec, m.latencySec);
         break;
+      case "speaker": {
+        fastSpeakerRef.current.set(m.id, m.speaker);
+        const key = `f${m.id}`;
+        setUtterances((prev) => prev.map((u) => (u.key === key ? { ...u, speaker: m.speaker } : u)));
+        break;
+      }
       case "clean":
         applyClean(m);
         break;
@@ -317,6 +370,7 @@ export default function LiveTranscriber() {
     setStartedAt(null);
     setEndedAt(null);
     fastTextRef.current.clear();
+    fastSpeakerRef.current.clear();
     try {
       const stream = await captureAudio(src);
       const ctx = new AudioContext();
@@ -428,6 +482,7 @@ export default function LiveTranscriber() {
               <span title={models.asr}>文字起こし: {shortName(models.asr)}</span>
               <span>{twoPass ? "2段構え: オン" : "2段構え: オフ"}</span>
               <span title={models.llm ?? undefined}>LLM: {models.llm ? shortName(models.llm) : "なし"}</span>
+              <span>話者の区別: {models.speaker ?? "なし"}</span>
             </>
           ) : (
             <span>モデル: 開始後に表示</span>
@@ -482,7 +537,7 @@ export default function LiveTranscriber() {
             <ol className="min-h-0 flex-1 overflow-y-auto rounded border border-zinc-200 px-3 py-1 dark:border-zinc-800">
               {utterances.length === 0 && <li className="py-2 text-sm text-zinc-400">ここに文字起こしが表示されます</li>}
               {utterances.toReversed().map((u) => (
-                <UtteranceRow key={u.key} u={u} twoPass={twoPass} showDiff={showDiff} />
+                <UtteranceRow key={u.key} u={u} twoPass={twoPass} showDiff={showDiff} speakers={speakers} />
               ))}
             </ol>
           )}
