@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { cer, normalizeForCer } from "@/lib/cer";
 import { charDiff } from "@/lib/diff";
+import { buildMinutes, minutesFileName, mmss, speakerLabel } from "@/lib/minutes";
 
 import CompareView, { type CompareConfig, type CompareResult, type CompareState } from "./compare-view";
 import MetricsPanel, { CLEAN_LIMIT_SEC, EMPTY_STATS, FAST_LIMIT_SEC, type SessionStats } from "./metrics-panel";
@@ -101,7 +102,9 @@ const SPEAKER_CLASS = [
   "bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300",
 ];
 
-function SpeakerChips({ speakers, relabeled }: { speakers: number[]; relabeled?: boolean }) {
+function SpeakerChips({
+  speakers, relabeled, names,
+}: { speakers: number[]; relabeled?: boolean; names: Record<number, string> }) {
   return (
     <span
       className="flex flex-wrap gap-0.5 justify-self-start"
@@ -112,7 +115,7 @@ function SpeakerChips({ speakers, relabeled }: { speakers: number[]; relabeled?:
           key={k}
           className={`whitespace-nowrap rounded px-1 text-[11px] leading-5 ${SPEAKER_CLASS[k % SPEAKER_CLASS.length]}`}
         >
-          話者{k + 1}
+          {speakerLabel(k, names)}
         </span>
       ))}
     </span>
@@ -121,11 +124,6 @@ function SpeakerChips({ speakers, relabeled }: { speakers: number[]; relabeled?:
 
 // "mlx-community/whisper-large-v3-turbo" → "whisper-large-v3-turbo"（完全な名前は title で表示）
 const shortName = (repo: string) => repo.split("/").pop() ?? repo;
-
-const mmss = (sec: number) => {
-  const s = Math.max(0, Math.floor(sec));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-};
 
 /** 付け直しの進み具合。区切り（全体の約 3 割）→ 声の特徴（約 7 割）の 2 段で進む。 */
 function relabelProgress(r: Extract<Relabel, { state: "running" }>): string {
@@ -155,8 +153,8 @@ function DiffText({ before, after }: { before: string; after: string }) {
 }
 
 function UtteranceRow({
-  u, twoPass, showDiff, speakers,
-}: { u: Utterance; twoPass: boolean; showDiff: boolean; speakers: boolean }) {
+  u, twoPass, showDiff, speakers, names,
+}: { u: Utterance; twoPass: boolean; showDiff: boolean; speakers: boolean; names: Record<number, string> }) {
   const badge = STAGE_BADGE[u.stage];
   const limit = u.stage === "clean" ? CLEAN_LIMIT_SEC : FAST_LIMIT_SEC;
   const slow = u.latencySec !== undefined && u.latencySec > limit;
@@ -167,7 +165,7 @@ function UtteranceRow({
     >
       <span className="font-mono text-xs tabular-nums text-zinc-400">{u.startSec !== undefined ? mmss(u.startSec) : ""}</span>
       {speakers && (
-        <SpeakerChips speakers={u.speakers ?? (u.speaker !== undefined ? [u.speaker] : [])} relabeled={u.relabeled} />
+        <SpeakerChips speakers={u.speakers ?? (u.speaker !== undefined ? [u.speaker] : [])} relabeled={u.relabeled} names={names} />
       )}
       {twoPass ? (
         <span className={`justify-self-start rounded px-1 text-[11px] leading-5 ${badge.className}`}>{badge.label}</span>
@@ -222,6 +220,7 @@ export default function LiveTranscriber() {
   const [speakers, setSpeakers] = useState(false);
   const [numSpeakers, setNumSpeakers] = useState(""); // 参加者数（空欄なら推定）
   const [relabel, setRelabel] = useState<Relabel | null>(null);
+  const [speakerNames, setSpeakerNames] = useState<Record<number, string>>({}); // 話者の番号 → 名前
   const [topic, setTopic] = useState<Topic | null>(null);
   const [compareMode, setCompareMode] = useState(false);
   const [compare, setCompare] = useState<CompareState | null>(null);
@@ -420,6 +419,7 @@ export default function LiveTranscriber() {
     setTopic(null);
     setCompare(null);
     setRelabel(null);
+    setSpeakerNames({});
     setView("transcript");
     setStats(EMPTY_STATS);
     setStartedAt(null);
@@ -485,6 +485,34 @@ export default function LiveTranscriber() {
 
   const running = status === "connecting" || status === "recording" || status === "stopping";
   const elapsedSec = startedAt === null ? 0 : Math.max(0, ((endedAt ?? now) - startedAt) / 1000);
+  // 文字起こしに出てきた話者（番号順）
+  const speakerIds = [...new Set(utterances.flatMap((u) => u.speakers ?? (u.speaker !== undefined ? [u.speaker] : [])))]
+    .sort((a, b) => a - b);
+  const exportable = !running && utterances.some((u) => u.stage !== "partial" && u.text);
+
+  /** 議事録を Markdown で書き出す（ブラウザの中で作り、ダウンロードする。どこにも送らない）。 */
+  function exportMinutes() {
+    const md = buildMinutes({
+      startedAt: startedAt === null ? null : new Date(startedAt),
+      durationSec: elapsedSec,
+      lines: utterances
+        .filter((u) => u.stage !== "partial")
+        .map((u) => ({
+          startSec: u.startSec, text: u.text,
+          speakers: u.speakers ?? (u.speaker !== undefined ? [u.speaker] : []),
+        })),
+      speakerNames,
+      withSpeakers: speakers,
+      topic,
+      asrModel: models ? shortName(models.asr) : undefined,
+    });
+    const url = URL.createObjectURL(new Blob([md], { type: "text/markdown;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = minutesFileName(startedAt === null ? null : new Date(startedAt));
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -592,6 +620,16 @@ export default function LiveTranscriber() {
             ) : (
               <h2 className="font-semibold">文字起こし</h2>
             )}
+            {view === "transcript" && (
+              <button
+                className="rounded border border-zinc-300 px-2 py-0.5 text-xs disabled:opacity-40 dark:border-zinc-700"
+                onClick={exportMinutes}
+                disabled={!exportable}
+                title={running ? "停止すると書き出せます" : "日時・参加者・話題のまとめと発言を Markdown で保存します"}
+              >
+                議事録を書き出す（.md）
+              </button>
+            )}
             {view === "transcript" && twoPass && (
               <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-zinc-500">
                 <span>
@@ -625,7 +663,9 @@ export default function LiveTranscriber() {
             <ol className="min-h-0 flex-1 overflow-y-auto rounded border border-zinc-200 px-3 py-1 dark:border-zinc-800">
               {utterances.length === 0 && <li className="py-2 text-sm text-zinc-400">ここに文字起こしが表示されます</li>}
               {utterances.toReversed().map((u) => (
-                <UtteranceRow key={u.key} u={u} twoPass={twoPass} showDiff={showDiff} speakers={speakers} />
+                <UtteranceRow
+                  key={u.key} u={u} twoPass={twoPass} showDiff={showDiff} speakers={speakers} names={speakerNames}
+                />
               ))}
             </ol>
           )}
@@ -633,6 +673,33 @@ export default function LiveTranscriber() {
 
         {/* 右：検証の数値と、何について話しているか */}
         <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+          {speakers && speakerIds.length > 0 && (
+            <section className="flex flex-col gap-2 rounded border border-zinc-200 p-3 dark:border-zinc-800">
+              <h2 className="font-semibold">参加者</h2>
+              <p className="text-xs text-zinc-500">名前を入れると、文字起こしと書き出す議事録に反映されます。</p>
+              <ul className="flex flex-col gap-1.5">
+                {speakerIds.map((k) => (
+                  <li key={k} className="flex items-center gap-2">
+                    <span
+                      className={`w-12 shrink-0 rounded px-1 text-center text-[11px] leading-5 ${SPEAKER_CLASS[k % SPEAKER_CLASS.length]}`}
+                    >
+                      話者{k + 1}
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={30}
+                      placeholder="名前"
+                      aria-label={`話者${k + 1}の名前`}
+                      className="min-w-0 flex-1 rounded border border-zinc-300 px-1.5 py-0.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+                      value={speakerNames[k] ?? ""}
+                      onChange={(e) => setSpeakerNames((n) => ({ ...n, [k]: e.target.value }))}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
           <MetricsPanel stats={stats} elapsedSec={elapsedSec} twoPass={twoPass || !models} />
 
           {/* 何について話しているか（LLM が一定量の発話ごとに更新する） */}
