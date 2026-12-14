@@ -8,7 +8,8 @@ Silero VAD で発話区間を切り出して mlx-whisper (large-v3-turbo) で文
 - HF_HUB_OFFLINE=1 で動かし、外部へ通信しない（モデルは download_models.py で事前取得）
 
 プロトコル:
-  client -> server: 最初に JSON テキスト {"type":"config","agenda":"..."}、以降はバイナリ (float32 PCM)
+  client -> server: 最初に JSON テキスト {"type":"config","agenda":"...","numSpeakers":n|null}、以降はバイナリ (float32 PCM)
+    numSpeakers は参加者数（1〜8。null なら推定）。会議後の付け直しにだけ使う
   server -> client: JSON テキスト
     {"type":"ready","twoPass":bool,...}
     {"type":"vad","speaking":true|false}
@@ -24,6 +25,12 @@ Silero VAD で発話区間を切り出して mlx-whisper (large-v3-turbo) で文
        清書の区間は話者の変わり目で分けない（分けると区間が増えて精度と遅れが悪化した。eval の s7-spk）
     {"type":"label","id":n,"label":"topic|chat|progress|backchannel","kind":...,"agenda":i,
      "score":s,"stage":"A|B|C","latencyMs":z}   ※議題が入力されているときのみ
+    停止後、話者の付け直しが有効なとき（発話の id は速報なら "f<n>"、清書なら "c<m>"）:
+    {"type":"relabel_start","audioSec":x,"truncated":bool}
+    {"type":"relabel_progress","phase":"segment|embed","done":i,"total":n}
+    {"type":"relabel","numSpeakers":k,"elapsedSec":x,"utterances":[{"id":"c3","speaker":k,"speakers":[k,...]},...]}
+     ※重なる区間が見つからなかった発話は含めない（会議中の話者のまま）
+    {"type":"relabel_error","message":"..."}
     {"type":"topic","title":"...","current":"...","summary":"...","keywords":[...],
      "history":[{"atSec":x,"current":"..."}],"atSec":x,"utterances":n,"latencyMs":z}
     比較モード（config.compare=true）のとき、停止後に:
@@ -97,6 +104,10 @@ MAX_COMPARE_SEC = 20 * 60
 TOPIC_ENABLED = os.environ.get("TOPIC", "1") != "0"
 # 会議中の話者の区別（段階 A）
 SPEAKER_ENABLED = os.environ.get("SPEAKER", "1") != "0"
+# 会議後の話者の付け直し（hybrid）。音声を停止までメモリにだけ持つ（float32。60 分 ≒ 230MB）。ディスクには書かない
+RELABEL_ENABLED = os.environ.get("RELABEL", "1") != "0"
+MAX_RELABEL_SEC = float(os.environ.get("RELABEL_MAX_MIN", "90")) * 60
+RELABEL_PROGRESS_EVERY_SEC = 0.5
 
 MODEL_REPO = os.environ.get("ASR_MODEL", "mlx-community/whisper-large-v3-turbo")
 ALLOWED_ORIGINS = set(
@@ -177,6 +188,7 @@ def transcribe(audio: np.ndarray, prompt: str | None) -> str:
 
 llm_models: Models | None = None
 embedder: spk.Embedder | None = None
+relabeler: spk.Relabeler | None = None
 
 
 def _load_relevance() -> Models:
@@ -218,6 +230,14 @@ async def lifespan(_app: FastAPI):
             log.info("speaker ready: %s threshold=%s (%.1fs)", spk.MODEL_FILE, spk.THRESHOLD, time.perf_counter() - t0)
         except Exception:  # 未取得（HF_HUB_OFFLINE=1）など。話者の区別なしで動かす
             log.exception("speaker model unavailable; speaker labels disabled")
+        if embedder is not None and RELABEL_ENABLED:
+            global relabeler
+            try:
+                relabeler = await asyncio.get_running_loop().run_in_executor(
+                    speaker_executor, spk.load_relabeler, embedder)
+                log.info("relabel ready: %s (max %.0f min)", spk.SEG_REPO, MAX_RELABEL_SEC / 60)
+            except Exception:
+                log.exception("segmentation model unavailable; relabel disabled")
     yield
     executor.shutdown(wait=False, cancel_futures=True)
     speaker_executor.shutdown(wait=False, cancel_futures=True)
@@ -227,8 +247,17 @@ app = FastAPI(lifespan=lifespan)
 
 
 class Session:
-    def __init__(self, ws: WebSocket, agenda: list[str], compare_mode: bool = False):
+    def __init__(self, ws: WebSocket, agenda: list[str], compare_mode: bool = False,
+                 num_speakers: int | None = None):
         self.ws = ws
+        self.gone = False  # 接続が切れた（送れなかった）
+        # 会議後の話者の付け直し用に、停止までの音声をメモリにだけ持つ。付け直したらすぐ捨てる
+        self.relabel_buf: list[np.ndarray] | None = [] if relabeler is not None else None
+        self.relabel_samples = 0
+        self.relabel_truncated = False
+        self.num_speakers = num_speakers
+        # 画面に出した発話：(画面上の id, 開始サンプル, 終わりサンプル, 会議中の話者)。付け直しに使う
+        self.utts: list[tuple[str, int, int, int | None]] = []
         # 比較モード（検証用）：セッションの間だけ音声全体をメモリに保持する。ディスクには書かない
         self.compare_buf: list[np.ndarray] | None = [] if compare_mode else None
         self.compare_samples = 0
@@ -282,7 +311,7 @@ class Session:
         try:
             await self.ws.send_text(json.dumps(msg, ensure_ascii=False))
         except Exception:  # 切断後の送信は捨てる
-            pass
+            self.gone = True
 
     def spawn(self, coro):
         t = asyncio.create_task(coro)
@@ -325,6 +354,14 @@ class Session:
                 self.compare_samples += len(kept)
             if len(samples) > max(room, 0):
                 self.compare_truncated = True
+        if self.relabel_buf is not None:
+            room = int(MAX_RELABEL_SEC * SR) - self.relabel_samples
+            if room > 0:
+                kept = samples[:room]
+                self.relabel_buf.append(kept)
+                self.relabel_samples += len(kept)
+            if len(samples) > max(room, 0):
+                self.relabel_truncated = True
         self.pending = np.concatenate([self.pending, samples])
         while len(self.pending) >= VAD_CHUNK:
             chunk, self.pending = self.pending[:VAD_CHUNK], self.pending[VAD_CHUNK:]
@@ -395,7 +432,8 @@ class Session:
         at_sec = (self.samples_fed if cut_chunks is None else end) / SR  # 発話の終わりの、音声上の時刻
         seg_id = self.next_id
         start_sec = round(self.seg_start / SR, 2)
-        self.fast_segs.append((seg_id, self.seg_start, self.vad_pos if cut_chunks is None else end))
+        seg_range = (self.seg_start, self.vad_pos if cut_chunks is None else end)
+        self.fast_segs.append((seg_id, *seg_range))
         self.next_id += 1
         self.segment = rest if speaking_after else None
         self.seg_probs = self.seg_probs[len(head):] if speaking_after else []
@@ -428,6 +466,7 @@ class Session:
                                  "agenda": j.agenda, "score": None if j.score is None else round(j.score, 3),
                                  "stage": j.stage, "latencyMs": j.latency_ms})
             if text and self.cvad is None:
+                self.utts.append((f"f{seg_id}", seg_range[0], seg_range[1], None))
                 self.on_final_text(seg_id, at_sec, text)
 
         self.spawn(run())
@@ -544,6 +583,7 @@ class Session:
             msg["speakers"] = order
         await self.send(msg)
         if text:
+            self.utts.append((f"c{clean_id}", start, end, speaker))
             self.on_final_text(clean_id, end / SR, text)
 
     def maybe_update_topic(self, force: bool = False):
@@ -584,6 +624,8 @@ class Session:
             self.cvad.reset_states()
         if self.speakers is not None:
             self.speakers.clear()  # 声の特徴はセッションが終わったら捨てる
+        if self.relabel_buf is not None:
+            await self.run_relabel()
         if self.compare_buf is not None:
             await self.run_compare()
 
@@ -593,8 +635,54 @@ class Session:
         self.cseg = None
         self.clean_queue.clear()
         self.compare_buf = None
+        self.relabel_buf = None
+        self.gone = True  # 付け直しの途中なら止める
         if self.speakers is not None:
             self.speakers.clear()
+
+    async def run_relabel(self):
+        """停止後、保持した音声全体で話者を付け直し、画面の発話の話者を送り直す。終わったら音声を捨てる。"""
+        audio = np.concatenate(self.relabel_buf) if self.relabel_buf else np.zeros(0, dtype=np.float32)
+        self.relabel_buf = None  # 以降は保持しない
+        truncated = self.relabel_truncated
+        # 付け直した番号を会議中の番号に合わせるため、会議中の話者を添える（1 段のときは速報の話者）
+        utts = [(k, a, b, old if old is not None or not k.startswith("f") else self.fast_speaker.get(int(k[1:])))
+                for k, a, b, old in self.utts]
+        if self.gone or not utts or len(audio) < MIN_SEGMENT_SEC * SR:
+            return
+        await self.send({"type": "relabel_start", "audioSec": round(len(audio) / SR, 1), "truncated": truncated})
+        latest: list = [None]
+        sent: list = [None]
+
+        def progress(phase, done, total):
+            latest[0] = (phase, done, total)
+
+        t0 = time.perf_counter()
+        fut = self.loop.run_in_executor(speaker_executor, relabeler, audio, self.num_speakers, progress,
+                                        lambda: self.gone)
+        try:
+            while not fut.done():
+                await asyncio.wait({fut}, timeout=RELABEL_PROGRESS_EVERY_SEC)
+                if latest[0] is not None and latest[0] != sent[0]:
+                    sent[0] = latest[0]
+                    phase, done, total = latest[0]
+                    await self.send({"type": "relabel_progress", "phase": phase, "done": done, "total": total})
+            spans = fut.result()
+            res = spk.assign_utterances(utts, spans)
+            await self.send({
+                "type": "relabel", "numSpeakers": len({c for _, _, c in spans}),
+                "elapsedSec": round(time.perf_counter() - t0, 1),
+                "utterances": [{"id": k, "speaker": v[0], "speakers": v[1]} for k, v in res.items() if v is not None],
+            })
+            log.info("relabel done: %d spans, %.1fs audio, %.1fs", len(spans), len(audio) / SR,
+                     time.perf_counter() - t0)
+        except spk.Cancelled:
+            log.info("relabel cancelled")
+        except Exception as e:
+            log.exception("relabel failed")
+            await self.send({"type": "relabel_error", "message": f"{type(e).__name__}: {e}"})
+        finally:
+            del audio  # 付け直しが終わったら音声を破棄する
 
     async def run_compare(self):
         """保持した音声を時間をかけた設定で文字起こしし直し、リアルタイムの結果と並べて送る。"""
@@ -648,11 +736,14 @@ async def ws_endpoint(ws: WebSocket):
             if cfg.get("type") != "config":
                 raise ValueError("最初のメッセージは config である必要があります")
             agenda = parse_agenda(str(cfg.get("agenda") or "")[:MAX_AGENDA_CHARS])
-            session = Session(ws, agenda, compare_mode=cfg.get("compare") is True)
+            n = cfg.get("numSpeakers")
+            num_speakers = n if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= spk.MAX_SPEAKERS else None
+            session = Session(ws, agenda, compare_mode=cfg.get("compare") is True, num_speakers=num_speakers)
             await session.send({
                 "type": "ready", "agenda": agenda, "relevance": session.classifier is not None,
                 "twoPass": TWO_PASS,
                 "speakers": session.speakers is not None,
+                "relabel": session.relabel_buf is not None,
                 # 画面に表示する、このワーカーが使っているモデル（判定が無効なら null）
                 "models": {
                     "asr": MODEL_REPO,
@@ -661,8 +752,9 @@ async def ws_endpoint(ws: WebSocket):
                     "speaker": spk.MODEL_NAME if embedder is not None else None,
                 },
             })
-            log.info("session started (agenda: %d items, compare: %s, two-pass: %s)", len(agenda),
-                     session.compare_buf is not None, TWO_PASS)
+            log.info("session started (agenda: %d items, compare: %s, two-pass: %s, relabel: %s, speakers: %s)",
+                     len(agenda), session.compare_buf is not None, TWO_PASS, session.relabel_buf is not None,
+                     num_speakers or "auto")
 
             while True:
                 msg = await ws.receive()

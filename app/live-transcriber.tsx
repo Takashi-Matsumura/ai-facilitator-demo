@@ -24,7 +24,16 @@ type Utterance = {
   before?: string; // 清書のみ：置き換えた速報の文字（差分の表示用）
   speaker?: number; // 話者の番号（0 始まり）。会議中にその場で付けたもので、後から変わることがある
   speakers?: number[]; // 清書のみ：区間に入っている話者（話した順）。清書は話者の変わり目で分けないため
+  relabeled?: boolean; // 会議後に、会議全体の音声で話者を付け直した
 };
+
+const MAX_SPEAKERS = 8;
+
+// 会議後の話者の付け直しの状態
+type Relabel =
+  | { state: "running"; audioSec: number; truncated: boolean; phase?: "segment" | "embed"; done?: number; total?: number }
+  | { state: "done"; audioSec: number; truncated: boolean; numSpeakers: number; elapsedSec: number }
+  | { state: "error"; message: string };
 
 type Models = { asr: string; embedding: string | null; llm: string | null; speaker?: string | null };
 
@@ -42,7 +51,7 @@ type Topic = {
 type Status = "idle" | "connecting" | "recording" | "stopping" | "error";
 
 type ServerMessage =
-  | { type: "ready"; models: Models; twoPass?: boolean; speakers?: boolean }
+  | { type: "ready"; models: Models; twoPass?: boolean; speakers?: boolean; relabel?: boolean }
   | { type: "vad"; speaking: boolean }
   | { type: "partial"; id: number; text: string }
   | { type: "final"; id: number; text: string; startSec: number; audioSec: number; latencySec: number }
@@ -51,6 +60,13 @@ type ServerMessage =
       type: "clean"; id: number; replaces: number[]; text: string; startSec: number; audioSec: number;
       latencySec: number; speaker?: number | null; speakers?: number[];
     }
+  | { type: "relabel_start"; audioSec: number; truncated: boolean }
+  | { type: "relabel_progress"; phase: "segment" | "embed"; done: number; total: number }
+  | {
+      type: "relabel"; numSpeakers: number; elapsedSec: number;
+      utterances: { id: string; speaker: number; speakers: number[] }[];
+    }
+  | { type: "relabel_error"; message: string }
   | ({ type: "topic" } & Topic)
   | { type: "label" } // 議題が空のときは届かない（議題関連度の判定は現在使っていない）
   | { type: "compare_start"; audioSec: number; truncated: boolean; realtime: string; configs: CompareConfig[] }
@@ -85,9 +101,12 @@ const SPEAKER_CLASS = [
   "bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300",
 ];
 
-function SpeakerChips({ speakers }: { speakers: number[] }) {
+function SpeakerChips({ speakers, relabeled }: { speakers: number[]; relabeled?: boolean }) {
   return (
-    <span className="flex flex-wrap gap-0.5 justify-self-start" title="会議中に声の特徴から付けた話者（目安）">
+    <span
+      className="flex flex-wrap gap-0.5 justify-self-start"
+      title={relabeled ? "会議後に、会議全体の音声で付け直した話者" : "会議中に声の特徴から付けた話者（目安。停止後に付け直します）"}
+    >
       {speakers.map((k) => (
         <span
           key={k}
@@ -107,6 +126,14 @@ const mmss = (sec: number) => {
   const s = Math.max(0, Math.floor(sec));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
+
+/** 付け直しの進み具合。区切り（全体の約 3 割）→ 声の特徴（約 7 割）の 2 段で進む。 */
+function relabelProgress(r: Extract<Relabel, { state: "running" }>): string {
+  if (!r.phase || !r.total) return "";
+  const f = r.done! / r.total;
+  const pct = Math.round(100 * (r.phase === "segment" ? 0.3 * f : 0.3 + 0.7 * f));
+  return `（${pct}%）`;
+}
 
 /** 速報 → 清書で変わった文字を示す。消えた文字は取り消し線、加わった文字は下線。 */
 function DiffText({ before, after }: { before: string; after: string }) {
@@ -139,7 +166,9 @@ function UtteranceRow({
       className={`grid ${speakers ? "grid-cols-[3rem_3.5rem_2.5rem_1fr_4.5rem]" : "grid-cols-[3rem_2.5rem_1fr_4.5rem]"} items-baseline gap-2 border-b border-zinc-100 py-1.5 last:border-0 dark:border-zinc-900`}
     >
       <span className="font-mono text-xs tabular-nums text-zinc-400">{u.startSec !== undefined ? mmss(u.startSec) : ""}</span>
-      {speakers && <SpeakerChips speakers={u.speakers ?? (u.speaker !== undefined ? [u.speaker] : [])} />}
+      {speakers && (
+        <SpeakerChips speakers={u.speakers ?? (u.speaker !== undefined ? [u.speaker] : [])} relabeled={u.relabeled} />
+      )}
       {twoPass ? (
         <span className={`justify-self-start rounded px-1 text-[11px] leading-5 ${badge.className}`}>{badge.label}</span>
       ) : (
@@ -191,6 +220,8 @@ export default function LiveTranscriber() {
   const [models, setModels] = useState<Models | null>(null);
   const [twoPass, setTwoPass] = useState(false);
   const [speakers, setSpeakers] = useState(false);
+  const [numSpeakers, setNumSpeakers] = useState(""); // 参加者数（空欄なら推定）
+  const [relabel, setRelabel] = useState<Relabel | null>(null);
   const [topic, setTopic] = useState<Topic | null>(null);
   const [compareMode, setCompareMode] = useState(false);
   const [compare, setCompare] = useState<CompareState | null>(null);
@@ -328,6 +359,29 @@ export default function LiveTranscriber() {
       case "clean":
         applyClean(m);
         break;
+      case "relabel_start":
+        setRelabel({ state: "running", audioSec: m.audioSec, truncated: m.truncated });
+        break;
+      case "relabel_progress":
+        setRelabel((r) => (r?.state === "running" ? { ...r, phase: m.phase, done: m.done, total: m.total } : r));
+        break;
+      case "relabel": {
+        const byKey = new Map(m.utterances.map((u) => [u.id, u]));
+        setUtterances((prev) =>
+          prev.map((u) => {
+            const r = byKey.get(u.key);
+            return r ? { ...u, speaker: r.speaker, speakers: r.speakers, relabeled: true } : u;
+          }),
+        );
+        setRelabel((r) => ({
+          state: "done", numSpeakers: m.numSpeakers, elapsedSec: m.elapsedSec,
+          audioSec: r?.state === "running" ? r.audioSec : 0, truncated: r?.state === "running" && r.truncated,
+        }));
+        break;
+      }
+      case "relabel_error":
+        setRelabel({ state: "error", message: m.message });
+        break;
       case "topic":
         setTopic({
           title: m.title, current: m.current, summary: m.summary, keywords: m.keywords,
@@ -365,6 +419,7 @@ export default function LiveTranscriber() {
     setUtterances([]);
     setTopic(null);
     setCompare(null);
+    setRelabel(null);
     setView("transcript");
     setStats(EMPTY_STATS);
     setStartedAt(null);
@@ -389,7 +444,10 @@ export default function LiveTranscriber() {
       const ws = new WebSocket(WS_URL);
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
-      ws.onopen = () => ws.send(JSON.stringify({ type: "config", agenda: "", compare: compareMode }));
+      const n = Number(numSpeakers);
+      const given = numSpeakers !== "" && Number.isInteger(n) && n >= 1 && n <= MAX_SPEAKERS ? n : null;
+      ws.onopen = () =>
+        ws.send(JSON.stringify({ type: "config", agenda: "", compare: compareMode, numSpeakers: given }));
       ws.onmessage = onMessage;
       ws.onerror = () => {
         setError(`文字起こしワーカー（${WS_URL}）に接続できません。起動しているか確認してください。`);
@@ -453,6 +511,23 @@ export default function LiveTranscriber() {
             </button>
             <label
               className="flex items-center gap-1 text-sm"
+              title="停止後に話者を付け直すときに使います。空欄なら人数を推定します"
+            >
+              参加者数
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={MAX_SPEAKERS}
+                step={1}
+                placeholder="推定"
+                className="w-16 rounded border border-zinc-300 px-1.5 py-1 dark:border-zinc-700 dark:bg-zinc-900"
+                value={numSpeakers}
+                onChange={(e) => setNumSpeakers(e.target.value)}
+              />
+            </label>
+            <label
+              className="flex items-center gap-1 text-sm"
               title="セッションの間だけ音声をメモリに保持し、停止後に時間をかけた文字起こしと並べて比べます（ディスクには保存しません。上限20分）"
             >
               <input type="checkbox" checked={compareMode} onChange={(e) => setCompareMode(e.target.checked)} />
@@ -469,9 +544,11 @@ export default function LiveTranscriber() {
           {status === "connecting" && (source === "tab" ? "共有するタブを選んでください…" : "接続中…")}
           {status === "recording" && `${source === "tab" ? "タブ音声" : "マイク"}：${speaking ? "発話を検出中" : "待機中"}`}
           {status === "stopping" &&
-            (compare && !compare.done
-              ? `清書中…（${Object.keys(compare.results).length}/${compare.configs.length}）`
-              : "確定待ち…")}
+            (relabel?.state === "running"
+              ? `話者を付け直し中…${relabelProgress(relabel)}`
+              : compare && !compare.done
+                ? `清書中…（${Object.keys(compare.results).length}/${compare.configs.length}）`
+                : "確定待ち…")}
           {status === "recording" && compareMode && <span className="text-xs text-amber-700">比較モード：音声をメモリに保持中</span>}
           {status === "idle" && "停止中"}
           {status === "error" && "エラー"}
@@ -529,6 +606,17 @@ export default function LiveTranscriber() {
               </div>
             )}
           </div>
+
+          {view === "transcript" && relabel && relabel.state !== "running" && (
+            <p
+              className={`shrink-0 rounded px-2 py-1 text-xs ${relabel.state === "error" ? "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300" : "bg-zinc-100 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-400"}`}
+            >
+              {relabel.state === "error"
+                ? `話者の付け直しに失敗しました（会議中の話者のまま表示しています）：${relabel.message}`
+                : `会議全体の音声で話者を付け直しました（${relabel.numSpeakers} 人・${relabel.elapsedSec.toFixed(0)} 秒）。` +
+                  (relabel.truncated ? `最初の ${mmss(relabel.audioSec)} までが対象で、それ以降は会議中の話者のままです。` : "")}
+            </p>
+          )}
 
           {compare && view === "compare" ? (
             <CompareView state={compare} />
